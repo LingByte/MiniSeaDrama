@@ -112,7 +112,7 @@ func WriteScriptDocx(path, titleEN string, episodes []string) error {
 	lastEp := 0
 	sawEndSeries := false
 	for _, raw := range episodes {
-		text := CleanScriptText(raw)
+		text := scriptdata.PrefixActionTriangles(CleanScriptText(raw))
 		if text == "" {
 			continue
 		}

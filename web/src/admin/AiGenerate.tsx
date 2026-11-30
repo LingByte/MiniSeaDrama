@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Button, Field, Modal, ModalHeader, inputCls, cn } from '../components/ui'
 import { type Script } from '../lib/data'
 import { metaToScriptFields, removeSavedAiJob, upsertSavedAiJob } from '../lib/aiJobs'
@@ -26,6 +26,7 @@ import {
   type GenSeries,
   type SubtitleStatus,
 } from '../lib/generate'
+import { authHeaders } from '../lib/api'
 import { go, useStore } from '../lib/store'
 import { Icon } from '../components/Icon'
 
@@ -63,6 +64,13 @@ const STAGES = [
   { key: 'script', label: '生成剧本', weight: 17 },
 ]
 
+/** domestic 模式的 stage 权重（与 domestic.go 里的权重一致） */
+const DOMESTIC_STAGES = [
+  { key: 'prepare', label: '准备环境', weight: 5 },
+  { key: 'script', label: '生成剧本', weight: 90 },
+  { key: 'done', label: '收尾完成', weight: 5 },
+]
+
 function fmtDuration(seconds: number): string {
   if (!seconds) return ''
   const m = Math.floor(seconds / 60)
@@ -79,10 +87,37 @@ function fmtElapsed(ms: number): string {
 
 export function AiGenerate({ onApply }: Props) {
   const { toast } = useStore()
+  const [mode, setMode] = useState<'shortflix' | 'domestic'>('shortflix')
   const [url, setUrl] = useState('')
   const [series, setSeries] = useState<GenSeries | null>(null)
   const [inspecting, setInspecting] = useState(false)
+  const [domesticCatalog, setDomesticCatalog] = useState<{ dir: string; files: { path: string; title: string; size: number; mtime: number }[] }[]>([])
+  const [domesticCatalogLoading, setDomesticCatalogLoading] = useState(false)
+  const [domesticGroup, setDomesticGroup] = useState<string>('')
+  const [domesticFile, setDomesticFile] = useState<{ path: string; title: string } | null>(null)
+  const [domesticTitleOverride, setDomesticTitleOverride] = useState('')
+  const [domesticTranscript, setDomesticTranscript] = useState<string>('')
+  const [domesticTranscriptLoading, setDomesticTranscriptLoading] = useState(false)
+  const [batchOpen, setBatchOpen] = useState(false)
+  const [batchSelected, setBatchSelected] = useState<Set<string>>(new Set())
+  const [batchFilterDir, setBatchFilterDir] = useState<string>('') // '' = 全部目录
+  const [batchQuery, setBatchQuery] = useState('')
+  const [batchSubmitting, setBatchSubmitting] = useState(false)
   const [job, setJob] = useState<GenJob | null>(null)
+
+  // 切到 domestic 时拉一次 catalog
+  useEffect(() => {
+    if (mode !== 'domestic' || domesticCatalog.length > 0 || domesticCatalogLoading) return
+    setDomesticCatalogLoading(true)
+    fetch('/api/v1/ai/domestic-catalog', { headers: { Accept: 'application/json', ...authHeaders() } })
+      .then((r) => r.json())
+      .then((j) => {
+        setDomesticCatalog(j.groups || [])
+        if (j.groups?.[0]?.dir) setDomesticGroup(j.groups[0].dir)
+      })
+      .catch(() => toast('加载国内漫剧目录失败', 'error'))
+      .finally(() => setDomesticCatalogLoading(false))
+  }, [mode])
   const [logs, setLogs] = useState<string[]>([])
   const [busy, setBusy] = useState(false) // 仅「提交创建任务」瞬间，不再锁死整页
   const [maxWorkers, setMaxWorkers] = useState(3)
@@ -407,13 +442,89 @@ export function AiGenerate({ onApply }: Props) {
     }
   }
 
+  // —— domestic catalog helpers ——
+  const allDomesticFiles = useMemo(() => {
+    const out: { path: string; title: string; size: number; mtime: number; rel_dir: string }[] = []
+    for (const g of domesticCatalog) for (const f of g.files) out.push({ ...f, rel_dir: g.dir })
+    return out
+  }, [domesticCatalog])
+
+  const filteredBatchList = useMemo(() => {
+    const q = batchQuery.trim().toLowerCase()
+    return allDomesticFiles.filter(
+      (f) =>
+        (!batchFilterDir || f.rel_dir === batchFilterDir) &&
+        (!q || f.title.toLowerCase().includes(q) || f.rel_dir.toLowerCase().includes(q)),
+    )
+  }, [allDomesticFiles, batchFilterDir, batchQuery])
+
+  const selectedCount = batchSelected.size
+  const visibleSelectedCount = filteredBatchList.filter((f) => batchSelected.has(f.path)).length
+
+  function togglePath(p: string) {
+    setBatchSelected((prev) => {
+      const n = new Set(prev)
+      n.has(p) ? n.delete(p) : n.add(p)
+      return n
+    })
+  }
+  function selectAllVisible() {
+    setBatchSelected((prev) => {
+      const n = new Set(prev)
+      filteredBatchList.forEach((f) => n.add(f.path))
+      return n
+    })
+  }
+  function clearSelection() {
+    setBatchSelected(new Set())
+  }
+  function invertVisible() {
+    setBatchSelected((prev) => {
+      const n = new Set(prev)
+      filteredBatchList.forEach((f) => (n.has(f.path) ? n.delete(f.path) : n.add(f.path)))
+      return n
+    })
+  }
+  function openBatchDrawer() {
+    setBatchFilterDir(domesticGroup || '')
+    setBatchQuery('')
+    setBatchOpen(true)
+  }
+
+  async function handleBatchStart() {
+    if (batchSubmitting) return
+    if (selectedCount === 0) return toast('先选几部漫剧', 'error')
+    setBatchSubmitting(true)
+    const selected = Array.from(batchSelected)
+    const results = await Promise.allSettled(
+      selected.map((p) => {
+        const f = allDomesticFiles.find((x) => x.path === p)
+        if (!f) return Promise.reject(new Error('not found'))
+        return startJob('', { title: f.title, mode: 'domestic', transcript_path: f.path })
+      }),
+    )
+    setBatchSubmitting(false)
+    let ok = 0,
+      fail = 0
+    for (const r of results) if (r.status === 'fulfilled') ok++
+    else fail++
+    toast(`提交完成：成功 ${ok} 部，失败 ${fail} 部（后台自动按并发数依次跑）`, ok > 0 ? 'success' : 'error')
+    if (ok > 0) {
+      setBatchSelected(new Set())
+      setBatchOpen(false)
+    }
+  }
+
   async function handleStart() {
     if (busy) return
-    if (!url.trim()) return toast('请填写 ShortFlix 剧目链接', 'error')
-    if (!series) return toast('请先点击「识别集数」核对集数', 'error')
-    if (series.subtitle_status === 'hard_only') {
-      // 仍允许开始：走 ASR；只提示一次
-      toast('该剧无英文字幕轨，将下载视频并用 ASR 转写，耗时更长', 'info')
+    if (mode === 'domestic') {
+      if (!domesticFile) return toast('请从目录里选一个漫剧', 'error')
+    } else {
+      if (!url.trim()) return toast('请填写 ShortFlix 剧目链接', 'error')
+      if (!series) return toast('请先点击「识别集数」核对集数', 'error')
+      if (series.subtitle_status === 'hard_only') {
+        toast('该剧无英文字幕轨，将下载视频并用 ASR 转写，耗时更长', 'info')
+      }
     }
     applied.current = false
     setLogs([])
@@ -423,11 +534,21 @@ export function AiGenerate({ onApply }: Props) {
     stopTicker()
     ticker.current = window.setInterval(() => setElapsed(Date.now() - startedAt.current), 1000)
     try {
-      const created = await startJob(url.trim(), { title: series.title })
+      const common: { title: string; mode: 'shortflix' | 'domestic'; transcript?: string; transcript_path?: string } = {
+        title:
+          mode === 'domestic'
+            ? domesticTitleOverride.trim() || domesticFile?.title || ''
+            : series?.title || url.trim(),
+        mode,
+      }
+      if (mode === 'domestic') {
+        common.transcript_path = domesticFile?.path
+      }
+      const created = await startJob(mode === 'domestic' ? '' : url.trim(), common)
       upsertSavedAiJob({
         id: created.id,
         url: url.trim(),
-        title: series.title,
+        title: common.title,
         startedAt: startedAt.current,
       })
       setJob(created)
@@ -535,10 +656,12 @@ export function AiGenerate({ onApply }: Props) {
   }
 
   const progress = job?.progress
+  const isDomesticJob = job?.params?.mode === 'domestic'
+  const curStages = isDomesticJob ? DOMESTIC_STAGES : STAGES
   const overall = progress?.overall ?? 0
   const status = job?.status ?? ''
-  const activeStage = progress?.stage ?? (job ? 'inspect' : '')
-  const activeIndex = STAGES.findIndex((item) => item.key === activeStage)
+  const activeStage = progress?.stage ?? (job ? (isDomesticJob ? 'prepare' : 'inspect') : '')
+  const activeIndex = curStages.findIndex((item) => item.key === activeStage)
   const totalEpisodes = progress?.total_episodes || series?.episode_count || 0
   const isDone = status === 'completed'
   const episodeSubs: EpisodeSubStatus[] = Array.isArray(progress?.episode_subs) ? progress!.episode_subs! : []
@@ -671,33 +794,142 @@ export function AiGenerate({ onApply }: Props) {
               去填入上架表单
             </Button>
           )}
-          <Button onClick={handleStart} disabled={busy || inspecting || !series}>
+          <Button
+            onClick={handleStart}
+            disabled={
+              busy || inspecting ||
+              (mode === 'shortflix' && !series) ||
+              (mode === 'domestic' && !domesticFile)
+            }
+          >
             <Icon name={busy ? 'refresh' : 'sparkle'} size={15} className="mr-1.5" />
             {busy ? '提交中…' : '开始生成'}
           </Button>
         </div>
       </div>
-      <div className="grid gap-4 md:grid-cols-2">
-        <div className="md:col-span-2">
-          <Field label="ShortFlix 剧目链接" required>
-            <div className="flex gap-2">
-              <input
-                className={cn(inputCls, 'min-w-0 flex-1')}
-                value={url}
-                onChange={(e) => {
-                  setUrl(e.target.value)
-                  setSeries(null)
-                  setExisting(null)
-                }}
-                placeholder="https://www.shortflix.net/videos/剧名/episode-1"
-                disabled={inspecting}
-              />
-              <Button type="button" variant="secondary" className="shrink-0" onClick={openCatalog}>
-                <Icon name="grid" size={15} />
-              </Button>
-            </div>
-          </Field>
+      <div className="mb-3">
+        <div className="inline-flex rounded-lg border border-border bg-muted/40 p-0.5 text-sm">
+          <button
+            type="button"
+            className={cn(
+              'rounded-md px-3 py-1 transition',
+              mode === 'shortflix' ? 'bg-card shadow-sm text-foreground font-medium' : 'text-muted-foreground hover:text-foreground',
+            )}
+            onClick={() => setMode('shortflix')}
+          >
+            海外 ShortFlix
+          </button>
+          <button
+            type="button"
+            className={cn(
+              'rounded-md px-3 py-1 transition',
+              mode === 'domestic' ? 'bg-card shadow-sm text-foreground font-medium' : 'text-muted-foreground hover:text-foreground',
+            )}
+            onClick={() => setMode('domestic')}
+          >
+            国内漫剧字幕
+          </button>
         </div>
+        {mode === 'domestic' && (
+          <p className="mt-1.5 text-xs text-muted-foreground">
+            上传国内漫剧音频转写的 .txt 字幕文件（guonei/ 目录下），用中文编剧工作流生成剧本。
+          </p>
+        )}
+      </div>
+      <div className="grid gap-4 md:grid-cols-2">
+        {mode === 'shortflix' && (
+          <div className="md:col-span-2">
+            <Field label="ShortFlix 剧目链接" required>
+              <div className="flex gap-2">
+                <input
+                  className={cn(inputCls, 'min-w-0 flex-1')}
+                  value={url}
+                  onChange={(e) => {
+                    setUrl(e.target.value)
+                    setSeries(null)
+                    setExisting(null)
+                  }}
+                  placeholder="https://www.shortflix.net/videos/剧名/episode-1"
+                  disabled={inspecting}
+                />
+                <Button type="button" variant="secondary" className="shrink-0" onClick={openCatalog}>
+                  <Icon name="grid" size={15} />
+                </Button>
+              </div>
+            </Field>
+          </div>
+        )}
+        {mode === 'domestic' && (
+          <>
+            <div className="md:col-span-1">
+              <Field label="榜单 / 字幕目录" required>
+                <select
+                  className={inputCls}
+                  value={domesticGroup}
+                  onChange={(e) => {
+                    setDomesticGroup(e.target.value)
+                    setDomesticFile(null)
+                  }}
+                  disabled={domesticCatalogLoading}
+                >
+                  {domesticCatalogLoading && <option>加载中…</option>}
+                  {!domesticCatalogLoading && domesticCatalog.length === 0 && (
+                    <option>guonei/ 目录下没有 .txt 字幕</option>
+                  )}
+                  {domesticCatalog.map((g) => (
+                    <option key={g.dir} value={g.dir}>
+                      {g.dir}（{g.files.length} 部）
+                    </option>
+                  ))}
+                </select>
+              </Field>
+            </div>
+            <div className="md:col-span-2">
+              <Field label="选择漫剧字幕 .txt" required>
+                <select
+                  className={inputCls}
+                  value={domesticFile?.path || ''}
+                  onChange={(e) => {
+                    const g = domesticCatalog.find((x) => x.dir === domesticGroup)
+                    const f = g?.files.find((x) => x.path === e.target.value) || null
+                    setDomesticFile(f)
+                    setDomesticTitleOverride(f ? f.title : '')
+                  }}
+                  disabled={!domesticGroup}
+                >
+                  <option value="">{domesticGroup ? '请选择…' : '先选上面的目录'}</option>
+                  {domesticCatalog
+                    .find((x) => x.dir === domesticGroup)
+                    ?.files.map((f) => (
+                      <option key={f.path} value={f.path}>
+                        {f.title}（{(f.size / 1024).toFixed(1)} KB）
+                      </option>
+                    ))}
+                </select>
+              </Field>
+            </div>
+            <div className="md:col-span-2">
+              <Field label="剧名（可选，不填用文件名）">
+                <input
+                  className={inputCls}
+                  value={domesticTitleOverride}
+                  onChange={(e) => setDomesticTitleOverride(e.target.value)}
+                  placeholder={domesticFile?.title || '不填则用文件名'}
+                  disabled={!domesticFile}
+                />
+              </Field>
+            </div>
+            <div className="md:col-span-2 flex items-end gap-3">
+              <Button type="button" variant="secondary" onClick={openBatchDrawer} disabled={domesticCatalogLoading || domesticCatalog.length === 0}>
+                <Icon name="grid" size={15} className="mr-1.5" />
+                批量选剧
+              </Button>
+              <p className="text-xs text-muted-foreground">
+                打开右侧抽屉，从全部 {allDomesticFiles.length} 部里多选，点一次后台并发生成
+              </p>
+            </div>
+          </>
+        )}
         <Field label="模型 API Base">
           <input
             className={inputCls}
@@ -846,7 +1078,7 @@ export function AiGenerate({ onApply }: Props) {
           </div>
 
           <ol className="mt-3 flex flex-wrap items-center gap-x-1 gap-y-2 text-[11px]">
-            {STAGES.map((item, index) => {
+            {curStages.map((item, index) => {
               const done = isDone || (activeIndex >= 0 && index < activeIndex)
               const current = !isDone && index === activeIndex
               return (
@@ -871,19 +1103,19 @@ export function AiGenerate({ onApply }: Props) {
                     </span>
                     {item.label}
                   </span>
-                  {index < STAGES.length - 1 && <span className="mx-0.5 h-px w-3 bg-border" />}
+                  {index < curStages.length - 1 && <span className="mx-0.5 h-px w-3 bg-border" />}
                 </li>
               )
             })}
           </ol>
 
           <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
-            {totalEpisodes > 0 && <span>全剧 {totalEpisodes} 集</span>}
-            {progress?.current_episode ? <span>当前第 {progress.current_episode} 集</span> : null}
-            {progress?.stage === 'download' && progress.downloaded != null && totalEpisodes > 0 && (
+            {!isDomesticJob && totalEpisodes > 0 && <span>全剧 {totalEpisodes} 集</span>}
+            {!isDomesticJob && progress?.current_episode ? <span>当前第 {progress.current_episode} 集</span> : null}
+            {!isDomesticJob && progress?.stage === 'download' && progress.downloaded != null && totalEpisodes > 0 && (
               <span>已下载 {progress.downloaded}/{totalEpisodes}</span>
             )}
-            {progress?.stage === 'transcribe' && progress.transcribed != null && totalEpisodes > 0 && (
+            {!isDomesticJob && progress?.stage === 'transcribe' && progress.transcribed != null && totalEpisodes > 0 && (
               <span>已识别 {progress.transcribed}/{totalEpisodes}</span>
             )}
             {progress?.script_batches ? (
@@ -1216,6 +1448,109 @@ export function AiGenerate({ onApply }: Props) {
               勾选多部后点批量生成，会全部丢进后台队列（同时最多跑 {maxWorkers} 个）。单部可点右侧「填入」先核对集数。
             </p>
           </div>
+        </div>
+      </Modal>
+
+      {/* —— 批量选剧抽屉 —— */}
+      <Modal open={batchOpen} onClose={() => !batchSubmitting && setBatchOpen(false)} side>
+        <ModalHeader
+          title="批量选剧生成"
+          sub={`共 ${allDomesticFiles.length} 部字幕 · 已选 ${selectedCount}`}
+          onClose={() => !batchSubmitting && setBatchOpen(false)}
+        />
+
+        {/* 搜索 + 目录过滤 */}
+        <div className="sticky top-[52px] z-[5] space-y-2 border-b border-border bg-card px-4 py-3">
+          <div className="relative">
+            <Icon name="search" size={15} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
+            <input
+              className={cn(inputCls, 'pl-8')}
+              placeholder="搜剧名 / 目录，支持中文"
+              value={batchQuery}
+              onChange={(e) => setBatchQuery(e.target.value)}
+            />
+          </div>
+          <div className="flex items-center gap-2">
+            <select
+              className={cn(inputCls, 'min-w-0 flex-1')}
+              value={batchFilterDir}
+              onChange={(e) => setBatchFilterDir(e.target.value)}
+            >
+              <option value="">全部目录（{allDomesticFiles.length} 部）</option>
+              {domesticCatalog.map((g) => (
+                <option key={g.dir} value={g.dir}>
+                  {g.dir}（{g.files.length} 部）
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="flex items-center gap-2 text-xs">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={selectAllVisible}
+              className="h-7 px-2"
+            >
+              全选当前（{visibleSelectedCount}/{filteredBatchList.length}）
+            </Button>
+            <Button type="button" variant="ghost" size="sm" onClick={invertVisible} className="h-7 px-2">
+              反选
+            </Button>
+            <Button type="button" variant="ghost" size="sm" onClick={clearSelection} className="h-7 px-2">
+              清空
+            </Button>
+          </div>
+        </div>
+
+        {/* 文件列表 */}
+        <ul className="divide-y divide-border">
+          {filteredBatchList.length === 0 && (
+            <li className="px-4 py-10 text-center text-sm text-muted-foreground">没有匹配的漫剧</li>
+          )}
+          {filteredBatchList.map((f) => {
+            const checked = batchSelected.has(f.path)
+            return (
+              <li
+                key={f.path}
+                className={cn(
+                  'flex cursor-pointer items-start gap-2 px-4 py-2.5 transition hover:bg-muted/50',
+                  checked && 'bg-primary/5',
+                )}
+                onClick={() => togglePath(f.path)}
+              >
+                <input
+                  type="checkbox"
+                  checked={checked}
+                  onChange={() => togglePath(f.path)}
+                  onClick={(e) => e.stopPropagation()}
+                  className="mt-0.5 h-4 w-4 cursor-pointer accent-primary"
+                />
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-sm font-medium leading-5 text-foreground">{f.title}</p>
+                  <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
+                    {f.rel_dir} · {(f.size / 1024).toFixed(1)} KB
+                  </p>
+                </div>
+              </li>
+            )
+          })}
+        </ul>
+
+        {/* 底部固定提交栏 */}
+        <div className="sticky bottom-0 flex items-center justify-between gap-3 border-t border-border bg-card px-4 py-3">
+          <span className="text-sm text-muted-foreground">
+            已选 <span className="font-semibold text-foreground">{selectedCount}</span> 部
+            {batchFilterDir && <span className="ml-1 text-xs">（当前目录 {filteredBatchList.length}）</span>}
+          </span>
+          <Button
+            onClick={handleBatchStart}
+            disabled={selectedCount === 0 || batchSubmitting}
+            className="shrink-0"
+          >
+            <Icon name={batchSubmitting ? 'refresh' : 'sparkle'} size={15} className="mr-1.5" />
+            {batchSubmitting ? `提交中…` : `批量生成 ${selectedCount || ''} 部`}
+          </Button>
         </div>
       </Modal>
     </div>
