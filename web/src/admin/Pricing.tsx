@@ -224,7 +224,7 @@ export function Pricing() {
                     </td>
                     <td className="py-3">
                       <div className="flex h-8 w-fit gap-0.5 rounded-lg bg-slate-100/80 p-0.5">
-                        {(['wholesale', 'buyout'] as SaleType[]).map((t) => (
+                        {(['overseas', 'domestic'] as SaleType[]).map((t) => (
                           <button
                             key={t}
                             onClick={() => {
@@ -232,7 +232,7 @@ export function Pricing() {
                               saveScript({ ...s, saleType: t })
                               toast(`《${s.title}》已设为${SALE_LABEL[t]}剧本`)
                             }}
-                            className={cn('rounded-md px-2.5 text-xs transition-all', s.saleType === t ? (t === 'buyout' ? 'bg-rose-500 font-semibold text-white shadow-sm' : 'bg-white font-semibold text-sky-700 shadow-sm') : 'text-muted-foreground hover:text-foreground')}
+                            className={cn('rounded-md px-2.5 text-xs transition-all', s.saleType === t ? (t === 'domestic' ? 'bg-rose-500 font-semibold text-white shadow-sm' : 'bg-white font-semibold text-sky-700 shadow-sm') : 'text-muted-foreground hover:text-foreground')}
                           >
                             {SALE_LABEL[t]}
                           </button>

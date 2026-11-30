@@ -28,6 +28,15 @@ type Generator struct {
 	Emit      EmitFn
 	BatchSize int
 	Wait      WaitFn
+	// Language 决定 prompt 语言和 schema，"en"（默认，海外 shortflix）或 "zh"（国内漫剧）。
+	Language string
+}
+
+func (g *Generator) lang() string {
+	if g.Language == "" {
+		return "en"
+	}
+	return g.Language
 }
 
 var (
@@ -70,16 +79,16 @@ func (g *Generator) Generate(workdir, transcript string) (map[string]any, error)
 
 	g.Wait()
 	g.Emit("log", fmt.Sprintf("正在生成全剧策划与分集大纲（字幕覆盖约 %d 集）。", totalEpisodesHint), nil)
-	plan, err := g.chatJSON(BuildPlanMessages(g.Skill, planTranscript, totalEpisodesHint), "策划阶段", 24576)
+	plan, err := g.chatJSON(BuildPlanMessages(g.Skill, planTranscript, totalEpisodesHint, g.lang()), "策划阶段", 24576)
 	if err != nil {
 		return nil, err
 	}
-	if err := validatePlanContent(plan); err != nil {
+	if err := validatePlanContent(plan, g.lang()); err != nil {
 		return nil, err
 	}
 	g.Wait()
 	g.Emit("log", "正在生成人物台词设定卡。", nil)
-	characterPayload, err := g.chatJSON(BuildCharacterMessages(g.Skill, plan), "人物卡阶段", 8192)
+	characterPayload, err := g.chatJSON(BuildCharacterMessages(g.Skill, plan, g.lang()), "人物卡阶段", 8192)
 	if err != nil {
 		return nil, err
 	}
@@ -149,19 +158,26 @@ func (g *Generator) Generate(workdir, transcript string) (map[string]any, error)
 			data, _ := os.ReadFile(path)
 			part := isolateEpisode(CleanScriptText(string(data)), n)
 			if err := validateEpisodeText(part, n); err == nil {
-				scripts = append(scripts, part)
-				episodeList = append(episodeList, map[string]any{
-					"title": fmt.Sprintf("第 %d 集", n),
-					"text":  part,
-				})
-				lastOKIdx = i
-				g.Emit("script_progress", fmt.Sprintf("第 %d 集已存在且合格，直接复用。", n), map[string]any{
-					"batch": i + 1, "batches": total, "episode": n,
-				})
-				continue
+				// 国内模式：旧缓存可能是英文（早期版本生成），必须丢掉重写。
+				if g.lang() == "zh" && chineseRatio(part) < 0.15 {
+					g.Emit("log", fmt.Sprintf("第 %d 集缓存是英文，删除后按中文重写。", n), nil)
+					_ = os.Remove(path)
+				} else {
+					scripts = append(scripts, part)
+					episodeList = append(episodeList, map[string]any{
+						"title": fmt.Sprintf("第 %d 集", n),
+						"text":  part,
+					})
+					lastOKIdx = i
+					g.Emit("script_progress", fmt.Sprintf("第 %d 集已存在且合格，直接复用。", n), map[string]any{
+						"batch": i + 1, "batches": total, "episode": n,
+					})
+					continue
+				}
+			} else {
+				g.Emit("log", fmt.Sprintf("第 %d 集缓存不合格（%v），重新生成。", n, err), nil)
+				_ = os.Remove(path)
 			}
-			g.Emit("log", fmt.Sprintf("第 %d 集缓存不合格（%v），重新生成。", n, err), nil)
-			_ = os.Remove(path)
 		}
 
 		g.Emit("script_progress", fmt.Sprintf("正在写第 %d 集（%d/%d）。", n, i+1, total), map[string]any{
@@ -221,7 +237,11 @@ func (g *Generator) Generate(workdir, transcript string) (map[string]any, error)
 					"episode": n, "error": err.Error(),
 				})
 				_ = os.Remove(path)
-				part = fmt.Sprintf("Episode %d\n\n⚠️ Script generation failed: %v\n", n, err)
+				if g.lang() == "zh" {
+					part = fmt.Sprintf("Episode %d\n\n⚠️ 本集生成失败：%v\n", n, err)
+				} else {
+					part = fmt.Sprintf("Episode %d\n\n⚠️ Script generation failed: %v\n", n, err)
+				}
 			} else {
 				_ = os.WriteFile(path, []byte(part), 0o644)
 				g.Emit("log", fmt.Sprintf("第 %d 集补救轮成功。", n), nil)
@@ -247,8 +267,12 @@ func (g *Generator) Generate(workdir, transcript string) (map[string]any, error)
 
 	titleCN := strings.TrimSpace(fmt.Sprint(plan["title_cn"]))
 	titleEN := strings.TrimSpace(fmt.Sprint(plan["title_en"]))
-	if titleEN == "" {
+	if titleEN == "" || titleEN == "<nil>" {
 		titleEN = "Untitled"
+	}
+	docTitle := titleEN
+	if g.lang() == "zh" && titleCN != "" && titleCN != "<nil>" {
+		docTitle = titleCN
 	}
 	g.Emit("log", "正在用模型做货架评级与情节标签（偏 D～B，避免全 B / 全豪门反转）。", nil)
 	grade, shelfTags, shelfAud, rateErr := RateSingleShelf(
@@ -269,14 +293,14 @@ func (g *Generator) Generate(workdir, transcript string) (map[string]any, error)
 	_ = writeJSON(filepath.Join(outputDir, "rating.json"), rating)
 	g.Emit("log", fmt.Sprintf("货架评级 %s，标签 %s。", grade, strings.Join(shelfTags, "/")), nil)
 
-	meta := buildMeta(plan, rating, episodeList)
+	meta := buildMeta(plan, rating, episodeList, g.lang())
 	metaPath := filepath.Join(outputDir, "设定要点.json")
 	if err := writeJSON(metaPath, meta); err != nil {
 		return nil, err
 	}
 	scriptDocx := filepath.Join(outputDir, "剧本.docx")
 	settingDocx := filepath.Join(outputDir, "设定.docx")
-	if err := WriteScriptDocx(scriptDocx, titleEN, scripts); err != nil {
+	if err := WriteScriptDocx(scriptDocx, docTitle, scripts); err != nil {
 		return nil, err
 	}
 	if err := WriteSettingDocx(settingDocx, plan, rating); err != nil {
@@ -309,7 +333,7 @@ func (g *Generator) writeEpisodeWithRetry(plan map[string]any, ep map[string]any
 	var lastErr error
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		g.Wait()
-		msgs := BuildEpisodeMessages(g.Skill, plan, []map[string]any{ep}, ctx)
+		msgs := BuildEpisodeMessages(g.Skill, plan, []map[string]any{ep}, ctx, g.lang())
 		if attempt > 1 {
 			msgs = append(msgs, Message{
 				Role: "user",
@@ -351,6 +375,12 @@ func (g *Generator) writeEpisodeWithRetry(plan map[string]any, ep map[string]any
 			g.Emit("log", fmt.Sprintf("第 %d 集质检未过（%d/%d）：%v", n, attempt, maxAttempts, err), nil)
 			continue
 		}
+		// 国内模式：模型偶尔无视提示词写成英文，直接判不合格重写。
+		if g.lang() == "zh" && chineseRatio(part) < 0.15 {
+			lastErr = episodeQualityError{"正文不是中文（检测到大量英文）"}
+			g.Emit("log", fmt.Sprintf("第 %d 集质检未过（%d/%d）：%v", n, attempt, maxAttempts, lastErr), nil)
+			continue
+		}
 		return part, nil
 	}
 	if lastErr == nil {
@@ -372,6 +402,8 @@ func specificRetryPrompt(n int, lastErr error, attempt, maxAttempts int) string 
 		return base + `上一次没有写出好莱坞标准场次头。请按格式: 集号-场号 LOCATION [INT./EXT.] [DAY/NIGHT] 开始每一场。示例: "1-1 DOCTOR'S OFFICE - INT. - DAY"`
 	case strings.Contains(msg, "过短") || strings.Contains(msg, "字数"):
 		return base + `上一次正文太短。请写完整一集：至少 6–8 场、每场 2–3 行台词+动作；人物互动丰富、有冲突或转折。`
+	case strings.Contains(msg, "不是中文") || strings.Contains(msg, "英文"):
+		return base + `上一次写成了英文，不合格。这次必须**全中文**：人物名、场次头、△ 动作说明、台词、旁白一律中文，禁止任何英文单词或英文人名。场次头写成「集号-场号 地点（内/外） 日/夜」，例如：1-1 沈家客厅（内） 日。最后一行仍然是 END OF EPISODE ` + fmt.Sprint(n) + `。`
 	case strings.Contains(msg, "拒写"):
 		return base + `上一次你似乎在拒写。请直接写剧本正文，不要解释为什么不能写，不要道歉，不要写思考过程。`
 	case strings.Contains(msg, "半截句") || strings.Contains(msg, "截断"):
@@ -606,7 +638,7 @@ func gradeScore(grade string) int {
 	}
 }
 
-func buildMeta(plan, rating map[string]any, episodeList []map[string]any) map[string]any {
+func buildMeta(plan, rating map[string]any, episodeList []map[string]any, lang string) map[string]any {
 	categories, _ := plan["categories"].(map[string]any)
 	if categories == nil {
 		categories = map[string]any{}
@@ -662,13 +694,45 @@ func buildMeta(plan, rating map[string]any, episodeList []map[string]any) map[st
 		"logline":       logline,
 		"synopsis":      synopsis,
 		"totalEpisodes": len(episodeList),
-		"language":      "英语",
+		"language":      map[string]string{"zh": "中文", "en": "英语"}[lang],
 		"audience":      audience,
 		"quality":       qualityFullLabel(fmt.Sprint(rating["grade"])),
 		"categories":    map[string]any{"main": main, "subs": subs},
 		"coverPrompt":   prompt,
 		"episodes":      episodeList,
 	}
+}
+
+// normalizeZhEpisodeMarkers 兼容麒麟 skill 的中文体例：
+// 模型可能按 skill 写成「# 第1集《标题》」开头、「第1集完 / 全剧完」结尾，
+// 这里统一转成管道内部识别的 Episode N / END OF EPISODE N。
+func normalizeZhEpisodeMarkers(text string, n int) string {
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	if n < 1 {
+		return text
+	}
+	headRE := regexp.MustCompile(fmt.Sprintf(`^\s*#*\s*第\s*0*%d\s*集`, n))
+	lines := strings.Split(text, "\n")
+	if !episodeHeaderRE.MatchString(text) {
+		for i, l := range lines {
+			if headRE.MatchString(strings.TrimSpace(l)) {
+				merged := make([]string, 0, len(lines)+1)
+				merged = append(merged, lines[:i]...)
+				merged = append(merged, fmt.Sprintf("Episode %d", n))
+				merged = append(merged, lines[i:]...)
+				lines = merged
+				break
+			}
+		}
+		text = strings.Join(lines, "\n")
+	}
+	if !endEpisodeNumRE.MatchString(text) {
+		endZhRE := regexp.MustCompile(fmt.Sprintf(`(?m)^\s*(?:#*\s*)?(?:第\s*0*%d\s*集\s*完|本集完|全剧完)[。.]?\s*$`, n))
+		if endZhRE.MatchString(text) {
+			text = endZhRE.ReplaceAllString(text, fmt.Sprintf("END OF EPISODE %d", n))
+		}
+	}
+	return text
 }
 
 // isolateEpisode 从模型输出里抽出第 n 集：从 Episode n 起，到 END OF EPISODE n 止（含），丢掉粘上的下一集。
@@ -793,12 +857,14 @@ func ensureTranscriptUsable(transcript string) error {
 
 var planPlaceholderRE = regexp.MustCompile(`(?i)待定|untitled|原稿缺失|无法生成|无法从空白|无内容|content\s*missing|空白集数|无法策划|无法定位|无法设计|无法构图`)
 
-func validatePlanContent(plan map[string]any) error {
+func validatePlanContent(plan map[string]any, lang string) error {
 	fields := []string{
 		fmt.Sprint(plan["title_cn"]),
-		fmt.Sprint(plan["title_en"]),
 		fmt.Sprint(plan["logline"]),
 		joinAny(plan["plot_summary"]),
+	}
+	if lang != "zh" {
+		fields = append(fields, fmt.Sprint(plan["title_en"]))
 	}
 	for _, f := range fields {
 		if planPlaceholderRE.MatchString(f) {
@@ -806,8 +872,19 @@ func validatePlanContent(plan map[string]any) error {
 		}
 	}
 	titleCN := strings.TrimSpace(fmt.Sprint(plan["title_cn"]))
+	if titleCN == "" || titleCN == "<nil>" {
+		return LLMError{"策划缺少有效中文剧名，已中止。"}
+	}
+	if lang == "zh" {
+		// 国内剧本不要求英文名，缺省用中文名兜底，避免下游读 title_en 报空。
+		titleEN := strings.TrimSpace(fmt.Sprint(plan["title_en"]))
+		if titleEN == "" || titleEN == "<nil>" {
+			plan["title_en"] = titleCN
+		}
+		return nil
+	}
 	titleEN := strings.TrimSpace(fmt.Sprint(plan["title_en"]))
-	if titleCN == "" || titleEN == "" || titleCN == "<nil>" || titleEN == "<nil>" {
+	if titleEN == "" || titleEN == "<nil>" {
 		return LLMError{"策划缺少有效剧名，已中止。"}
 	}
 	return nil
@@ -958,7 +1035,7 @@ func (g *Generator) rewriteFailedEpisode(plan map[string]any, ep map[string]any,
 
 	for attempt := 1; attempt <= salvageAttempts; attempt++ {
 		g.Wait()
-		msgs := BuildEpisodeMessages(g.Skill, plan, []map[string]any{ep}, richContext)
+		msgs := BuildEpisodeMessages(g.Skill, plan, []map[string]any{ep}, richContext, g.lang())
 		msgs = append(msgs, Message{
 			Role: "user",
 			Content: fmt.Sprintf(
@@ -991,6 +1068,9 @@ func (g *Generator) rewriteFailedEpisode(plan map[string]any, ep map[string]any,
 			continue
 		}
 		cleaned := CleanScriptText(text)
+		if g.lang() == "zh" {
+			cleaned = normalizeZhEpisodeMarkers(cleaned, n)
+		}
 		if truncatedMarkerRE.MatchString(cleaned) {
 			lastErr = episodeQualityError{"输出被 max_tokens 截断"}
 			continue
@@ -998,6 +1078,10 @@ func (g *Generator) rewriteFailedEpisode(plan map[string]any, ep map[string]any,
 		part := isolateEpisode(cleaned, n)
 		if err := validateEpisodeText(part, n); err != nil {
 			lastErr = err
+			continue
+		}
+		if g.lang() == "zh" && chineseRatio(part) < 0.15 {
+			lastErr = episodeQualityError{"正文不是中文（检测到大量英文）"}
 			continue
 		}
 		return part, nil

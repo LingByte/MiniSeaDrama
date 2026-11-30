@@ -308,7 +308,7 @@ export function metaToScriptFields(meta: GenMeta): Partial<Script> {
     tags,
     markets: ['北美'],
     quality: qualityTag,
-    saleType: 'wholesale',
+    saleType: 'overseas',
     price,
     episodes,
     trialCount: Math.min(3, episodes.length) || 1,

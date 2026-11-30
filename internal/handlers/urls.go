@@ -104,6 +104,7 @@ func (h *Handlers) registerAdminRoutes(r *humax.Group) {
 	{
 		ai.GET("/config", h.AIConfig)
 		ai.GET("/catalog", h.AICatalog)
+		ai.GET("/domestic-catalog", h.AIDomesticCatalog)
 		ai.POST("/inspect", h.AIInspect)
 		ai.GET("/artifacts", h.AIExistingArtifacts)
 		ai.GET("/artifacts/file", h.AIExistingArtifactFile)

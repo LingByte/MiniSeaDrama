@@ -32,11 +32,9 @@ export interface Script {
   createdAt: string
   fileName?: string
   fileSize?: number
-  /** 买断剧本是否已被买走（服务端计算） */
-  buyoutSold?: boolean
   /** 剧本质量等级（单选标签），取自「剧本质量」分类 */
   quality: string
-  /** 销售方式，后台设置 */
+  /** 发行地区：海外 / 国内（全部买断制） */
   saleType: SaleType
   /** 后台自建标签分类下的标签：分类 id → 标签名 */
   extra: Record<string, string[]>
@@ -73,18 +71,15 @@ export interface Order {
   mine: boolean
 }
 
-/** 销售方式：批发可多次出售；买断一次性卖出，售出后其他买家不可再购买 */
-export type SaleType = 'wholesale' | 'buyout'
-export const SALE_LABEL: Record<SaleType, string> = { wholesale: '批发试用', buyout: '买断生产' }
-export const PRICE_LABEL: Record<SaleType, string> = { wholesale: '试用价', buyout: '买断价' }
-/** 两种销售方式面向买家的说明 */
+/** 发行地区：全部买断制，不再区分批发/买断 */
+export type SaleType = 'overseas' | 'domestic'
+export const SALE_LABEL: Record<SaleType, string> = { overseas: '海外', domestic: '国内' }
+export const PRICE_LABEL: Record<SaleType, string> = { overseas: '海外价', domestic: '国内价' }
+/** 发行地区面向买家的说明 */
 export const SALE_NOTE: Record<SaleType, { short: string; long: string }> = {
-  wholesale: { short: '适合自己折腾、试玩', long: '更适合自己研究、试拍、练手的玩法。同一部剧本会卖给多位买家，不适合直接拿去做正式生产。' },
-  buyout: { short: '买下后独家使用', long: '适合正式投入生产。买下后这部剧本归你独家使用，不会再卖给其他人。' },
+  overseas: { short: '适合英文/多语市场', long: '面向北美、欧洲、东南亚、中东、拉美等海外地区，全部一次性买断，独家使用。' },
+  domestic: { short: '适合中文短剧市场', long: '面向国内抖音/快手/红果等短剧平台，全部一次性买断，独家使用。' },
 }
-
-/** 买断剧本是否已被买走：须仍是买断售卖 + 服务端标记；改成批发后不再显示已买断 */
-export const isBuyoutSold = (s: Pick<Script, 'buyoutSold' | 'saleType'>) => s.saleType === 'buyout' && s.buyoutSold === true
 
 export interface TagGroup {
   id: string
@@ -236,7 +231,7 @@ export function seedScripts(): Script[] {
     mk({
       id: 's1',
       quality: 'S 顶级精品',
-      saleType: 'wholesale',
+      saleType: 'overseas',
       title: '总裁的契约新娘',
       enTitle: "The CEO's Contract Bride",
       logline: '一纸契约，五百万美金，她成了纽约最冷酷总裁的一年期妻子。',
@@ -289,7 +284,7 @@ Emma 低头，发现餐盘下压着一张纸条：“离开他，否则你母亲
     mk({
       id: 's2',
       quality: 'A 优质',
-      saleType: 'wholesale',
+      saleType: 'overseas',
       title: '狼王的弃选伴侣',
       enTitle: "The Alpha's Rejected Mate",
       logline: '被狼王当众拒绝的她，觉醒了整个族群最古老的血脉。',
@@ -342,7 +337,7 @@ Scout：Alpha！北境白狼族的首领来了，她要求……和您谈判。
     mk({
       id: 's3',
       quality: 'S 顶级精品',
-      saleType: 'wholesale',
+      saleType: 'overseas',
       title: '重生之千金归来',
       enTitle: 'Return of the Heiress',
       logline: '被丈夫和闺蜜联手害死，她重生回到订婚宴前夜。',
@@ -392,7 +387,7 @@ Sophia 接过话筒，按下遥控器。
     mk({
       id: 's4',
       quality: 'A 优质',
-      saleType: 'buyout',
+      saleType: 'overseas',
       title: '王座之下',
       enTitle: 'Beneath the Throne',
       logline: '现代历史系学生穿越成亡国公主，用知识夺回王座。',
@@ -434,7 +429,7 @@ Aria：（高声）陛下，处死我之前，您不想知道城中瘟疫的解�
     mk({
       id: 's5',
       quality: 'B 良好',
-      saleType: 'wholesale',
+      saleType: 'overseas',
       title: '午夜证人',
       enTitle: 'Midnight Witness',
       logline: '她是凶案唯一的目击者，而凶手就坐在警局对面。',
@@ -475,7 +470,7 @@ Nora 抬头，手中的纸杯被捏扁——眼前的人，就是昨晚那个男
     mk({
       id: 's6',
       quality: 'A 优质',
-      saleType: 'wholesale',
+      saleType: 'overseas',
       title: '隐藏的亿万继承人',
       enTitle: 'The Hidden Billionaire',
       logline: '被岳父一家当成废物的上门女婿，其实是全球首富的唯一继承人。',
@@ -517,7 +512,7 @@ Mr. Miller：（腿一软）Ashford？那个 Ashford？
     mk({
       id: 's7',
       quality: 'B 良好',
-      saleType: 'buyout',
+      saleType: 'overseas',
       title: '逆袭女王',
       enTitle: 'Queen of Comeback',
       logline: '被雪藏的天后，用一档选秀节目向整个娱乐圈宣战。',
@@ -558,7 +553,7 @@ Vera：（把一个 U 盘放在桌上）十年前那晚的录音，你想让谁�
     mk({
       id: 's8',
       quality: 'B 良好',
-      saleType: 'wholesale',
+      saleType: 'overseas',
       title: '雾堡来信',
       enTitle: 'Letters from Misthaven',
       logline: '每晚午夜，她都会收到一封来自百年前的信。',
@@ -590,7 +585,7 @@ Clara：（念）“亲爱的 Clara，明天，管家会从塔楼上坠落。—
     mk({
       id: 's9',
       quality: '',
-      saleType: 'wholesale',
+      saleType: 'overseas',
       title: '落难公主与她的骑士',
       enTitle: 'The Fallen Princess',
       logline: '穿越成炮灰公主，她决定先把反派骑士变成自己人。',

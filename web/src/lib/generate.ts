@@ -201,10 +201,29 @@ export async function inspectSeries(url: string): Promise<GenSeries> {
   }
 }
 
-export function startJob(url: string, opts?: { title?: string }): Promise<GenJob> {
+export function startJob(
+  url: string,
+  opts?: {
+    title?: string
+    mode?: 'shortflix' | 'domestic'
+    transcript?: string
+    transcript_path?: string
+    transcript_base64?: string
+  },
+): Promise<GenJob> {
+  const body: Record<string, unknown> = {
+    mode: opts?.mode || 'shortflix',
+    url,
+    title: opts?.title,
+  }
+  if (opts?.mode === 'domestic') {
+    if (opts.transcript_path) body.transcript_path = opts.transcript_path
+    if (opts.transcript) body.transcript = opts.transcript
+    if (opts.transcript_base64) body.transcript_base64 = opts.transcript_base64
+  }
   return json<GenJob>('/jobs', {
     method: 'POST',
-    body: JSON.stringify({ url, title: opts?.title || undefined }),
+    body: JSON.stringify(body),
   })
 }
 

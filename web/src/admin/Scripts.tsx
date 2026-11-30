@@ -2,7 +2,7 @@ import { useRef, useState } from 'react'
 import { Icon } from '../components/Icon'
 import { Button, Empty, Modal, ModalHeader, QualityBadge, Switch, cn, fmtDate, inputCls } from '../components/ui'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table'
-import { SALE_LABEL, isBuyoutSold, money, type Script } from '../lib/data'
+import { SALE_LABEL, money, type Script } from '../lib/data'
 import { go, useStore } from '../lib/store'
 import { Card, PageHeader, StatusBadge } from './parts'
 
@@ -132,9 +132,9 @@ export function Scripts() {
                     <PriceCell s={s} />
                   </TableCell>
                   <TableCell>
-                    <label className="relative inline-flex cursor-pointer items-center gap-1.5" title="点击切换销售方式">
-                      <span className={cn('rounded-md border border-border px-2 py-0.5 text-xs font-medium', s.saleType === 'buyout' ? 'bg-rose-50 text-rose-700' : 'bg-muted text-foreground')}>{SALE_LABEL[s.saleType]}</span>
-                      {isBuyoutSold(s) && <span className="text-[11px] text-muted-foreground">已售出</span>}
+                    <label className="relative inline-flex cursor-pointer items-center gap-1.5" title="点击切换发行地区">
+                      <span className={cn('rounded-md border border-border px-2 py-0.5 text-xs font-medium', s.saleType === 'domestic' ? 'bg-rose-50 text-rose-700' : 'bg-sky-50 text-sky-700')}>{SALE_LABEL[s.saleType]}</span>
+                      {(s.sales ?? 0) > 0 && <span className="text-[11px] text-muted-foreground">已售</span>}
                       <select
                         value={s.saleType}
                         onChange={(e) => {
@@ -142,10 +142,10 @@ export function Scripts() {
                           toast(`《${s.title}》已设为${SALE_LABEL[e.target.value as Script['saleType']]}剧本`)
                         }}
                         className="absolute inset-0 cursor-pointer opacity-0"
-                        aria-label="修改销售方式"
+                        aria-label="修改发行地区"
                       >
-                        <option value="wholesale">批发</option>
-                        <option value="buyout">买断</option>
+                        <option value="overseas">海外</option>
+                        <option value="domestic">国内</option>
                       </select>
                     </label>
                   </TableCell>

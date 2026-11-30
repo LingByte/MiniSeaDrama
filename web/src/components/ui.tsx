@@ -251,9 +251,87 @@ function paragraphifyScript(text: string) {
     .trim()
 }
 
+// 动作/描述段落行首的三角形（与后端 scriptdata.PrefixActionTriangles 保持一致）
+const ACTION_TRIANGLE = '△ '
+const SCENE_HEADER_RE = /^\s*\d+\s*[-–—]\s*\d+\s+.*\b(INT|EXT)\b/i
+const SCENE_HEADER_LOOSE_RE = /^\s*(INT|EXT)\.?\s/i
+const EPISODE_LINE_RE = /^\s*#{0,3}\s*\*{0,2}\s*(Episode|EP)\s*\d+/i
+const END_MARKER_RE = /^\s*[—–-]*\s*(THE\s+)?END\s+OF\s+(EPISODE|SERIES|[A-Z]+)/i
+const INLINE_DIALOG_RE = /^[A-Z][A-Z0-9 .'’\-]{1,30}(\([^)]*\))?\s*:\s*\S/
+const CHARACTER_CUE_RE = /^[A-Z][A-Z0-9 .'’\-]{0,30}(\([^)]*\))?$/
+const SEPARATOR_RE = /^[-–—=_*·\s]{3,}$/
+
+// —— 中文体例（麒麟AI短剧工作流），与后端 scriptdata/format.go 保持一致 ——
+const EPISODE_ZH_RE = /^\s*#{0,3}\s*第\s*\d+\s*集/u
+const SCENE_HEADER_ZH_RE = /^\s*\[?\d+\]?\s*[-–—]\s*\[?\d+\]?\s+\S/u
+const END_ZH_RE = /^\s*(?:全剧完|第\s*\d+\s*集\s*完|本集完)[。.]?\s*$/u
+const SCENE_HEADER_CN_RE = /^\s*(?:内景|外景)\s*[·・\-—:：]/u
+// 角色名：中文（陆文川/唐小满）或拉丁（Lily/Henry/Mr. Wang）
+const SCRIPT_NAME_ZH = String.raw`(?:[\p{Script=Han}][\p{Script=Han}A-Za-z0-9·]{0,20}|[A-Za-z][A-Za-z0-9 .'’\-]{0,20})`
+const PAREN_HINT_ZH = String.raw`(?:[（(][^）)]{0,60}[）)])?`
+const INLINE_DIALOG_ZH_RE = new RegExp(`^${SCRIPT_NAME_ZH}(?:旁白|OS|os)?${PAREN_HINT_ZH}\\s*[:：]\\s*\\S`, 'u')
+const CHARACTER_CUE_ZH_RE = new RegExp(`^${SCRIPT_NAME_ZH}${PAREN_HINT_ZH}$`, 'u')
+const DIALOGUE_LEAD_ZH_RE = new RegExp(`^${SCRIPT_NAME_ZH}${PAREN_HINT_ZH}\\s*[:：]\\s*$`, 'u')
+const STAGE_META_ZH_RE = /^(?:道具|出场人物|场景|地点|时间|人物)\s*[:：]/u
+
+function isStructuralScriptLine(s: string) {
+  if (!s) return true
+  if (s.startsWith('△') || s.startsWith('>') || s.startsWith('#') || s.startsWith('*') || s.startsWith('【')) return true
+  if (SEPARATOR_RE.test(s)) return true
+  return EPISODE_LINE_RE.test(s) || SCENE_HEADER_RE.test(s) || SCENE_HEADER_LOOSE_RE.test(s) || END_MARKER_RE.test(s) ||
+    EPISODE_ZH_RE.test(s) || SCENE_HEADER_ZH_RE.test(s) || SCENE_HEADER_CN_RE.test(s) || END_ZH_RE.test(s) || STAGE_META_ZH_RE.test(s)
+}
+
+function isCharacterCue(s: string) {
+  if (CHARACTER_CUE_ZH_RE.test(s)) return true
+  return CHARACTER_CUE_RE.test(s) && /[A-Za-z]/.test(s)
+}
+
+/** 去掉 Markdown 加粗/斜体标记，如 **XIULAN** (CONT'D) → XIULAN (CONT'D) */
+function stripEmphasis(s: string) {
+  return s.replace(/\*{1,2}/g, '').trim()
+}
+
+/** 给每个动作/描述段落加 △ 前缀；台词、场次头、集标题保持不变。可重复调用。 */
+function prefixActionTriangles(text: string) {
+  if (!text.trim()) return text
+  const lines = text.replace(/\r\n?/g, '\n').split('\n')
+  let inDialogue = false
+  for (let i = 0; i < lines.length; i++) {
+    const s = lines[i].trim()
+    if (!s) {
+      inDialogue = false
+      continue
+    }
+    if (isCharacterCue(stripEmphasis(s))) {
+      inDialogue = true
+      continue
+    }
+    if (isStructuralScriptLine(s)) {
+      inDialogue = false
+      continue
+    }
+    const bare = stripEmphasis(s)
+    // 「角色名（神态，语气）：」独占一行，下一行才是台词
+    if (DIALOGUE_LEAD_ZH_RE.test(bare)) {
+      inDialogue = true
+      continue
+    }
+    if (INLINE_DIALOG_RE.test(bare) || INLINE_DIALOG_ZH_RE.test(bare) || s.startsWith('(') || s.startsWith('（')) continue
+    if (inDialogue) {
+      // 角色名后的第一行台词
+      inDialogue = false
+      continue
+    }
+    lines[i] = ACTION_TRIANGLE + lines[i].replace(/^[ \t]+/, '')
+  }
+  return lines.join('\n')
+}
+
+
 /** 剧本 / 试读正文：按 Markdown 渲染（标题、加粗、列表、分隔线等） */
 export function ScriptText({ text, size = 'md' }: { text: string; size?: 'md' | 'lg' }) {
-  const source = paragraphifyScript(text || '')
+  const source = paragraphifyScript(prefixActionTriangles(text || ''))
     // 旧版「【卡点】」行转成引用块，方便在 MD 里继续高亮
     .replace(/^(【卡点】)(.*)$/gm, (_, _tag: string, rest: string) => `> **卡点** ${rest.trim()}`)
   const base = size === 'lg' ? 'text-[16px]' : 'text-sm'

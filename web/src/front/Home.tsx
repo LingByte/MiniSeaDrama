@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Icon } from '../components/Icon'
 import { Empty, QualityBadge, cn, idx } from '../components/ui'
-import { DEFAULT_GROUPS, PRICE_LABEL, SALE_LABEL, isBuyoutSold, money, qualityGrade, type SaleType, type Script } from '../lib/data'
+import { DEFAULT_GROUPS, PRICE_LABEL, SALE_LABEL, money, qualityGrade, type SaleType, type Script } from '../lib/data'
 import { api } from '../lib/api'
 import { go, useStore } from '../lib/store'
 
@@ -17,8 +17,8 @@ const QUALITY_CHIP: Record<string, { on: string; off: string }> = {
 
 const SALE_CHIP = {
   全部: { on: 'bg-ink-900 text-white ring-ink-900', off: 'bg-white text-ink-600 ring-line hover:ring-ink-300' },
-  wholesale: { on: 'bg-sky-600 text-white ring-sky-600', off: 'bg-sky-50 text-sky-700 ring-sky-200 hover:bg-sky-100' },
-  buyout: { on: 'bg-rose-500 text-white ring-rose-500', off: 'bg-rose-50 text-rose-700 ring-rose-200 hover:bg-rose-100' },
+  overseas: { on: 'bg-sky-600 text-white ring-sky-600', off: 'bg-sky-50 text-sky-700 ring-sky-200 hover:bg-sky-100' },
+  domestic: { on: 'bg-rose-500 text-white ring-rose-500', off: 'bg-rose-50 text-rose-700 ring-rose-200 hover:bg-rose-100' },
 }
 
 const SORTS = [
@@ -73,7 +73,7 @@ export function Home() {
   const marketTags = groupTags('market')
   const qualityTags = groupTags('quality')
   const otherTags = state.tagGroups.filter((g) => !['plot', 'quality', 'market'].includes(g.id)).flatMap((g) => g.tags.map((t) => ({ key: `${g.id}::${t}`, label: `${g.name} · ${t}` })))
-  const soldIds = new Set(list.filter((s) => isBuyoutSold(s)).map((s) => s.id))
+  const soldIds = new Set(list.filter((s) => (s as Script & { sales?: number }).sales && s.sales! > 0).map((s) => s.id))
 
   useEffect(() => {
     let alive = true
@@ -113,6 +113,14 @@ export function Home() {
       alive = false
     }
   }, [plot, market, quality, saleF, tagSel, sort, q])
+
+  // 按发行地区拆分，全部模式下左右并排展示
+  const splitLists = useMemo(() => {
+    const dom: Script[] = []
+    const ov: Script[] = []
+    for (const s of list) (s.saleType === 'domestic' ? dom : ov).push(s)
+    return { domestic: dom, overseas: ov }
+  }, [list])
 
   const loadMore = () => {
     if (!nextCursor || loadingMore) return
@@ -275,7 +283,7 @@ export function Home() {
           <div className="flex items-start gap-4 px-5 py-4">
             <span className="w-9 shrink-0 pt-1.5 text-[13px] font-semibold text-ink-500">类型</span>
             <div className="flex flex-wrap gap-2">
-              {(['全部', 'wholesale', 'buyout'] as const).map((t) => {
+              {(['全部', 'overseas', 'domestic'] as const).map((t) => {
                 const on = saleF === t
                 const c = SALE_CHIP[t]
                 return (
@@ -291,7 +299,27 @@ export function Home() {
           <div className="mt-10 grid place-items-center py-16 text-sm text-ink-500">加载书架中…</div>
         ) : list.length ? (
           <>
-            <Bookshelf soldIds={soldIds} list={list} />
+            {saleF === '全部' ? (
+              // 并排对比模式：左国内 / 右海外
+              <div className="mt-6 grid gap-8 lg:grid-cols-2">
+                <SplitColumn
+                  title="国内漫剧"
+                  subtitle="中文短剧市场 · 抖音 / 快手 / 红果"
+                  accent="rose"
+                  list={splitLists.domestic}
+                  soldIds={soldIds}
+                />
+                <SplitColumn
+                  title="海外漫剧"
+                  subtitle="英文 / 多语市场 · 北美 / 欧洲 / 东南亚"
+                  accent="sky"
+                  list={splitLists.overseas}
+                  soldIds={soldIds}
+                />
+              </div>
+            ) : (
+              <Bookshelf soldIds={soldIds} list={list} />
+            )}
             {nextCursor && (
               <div className="mt-6 flex justify-center">
                 <button
@@ -384,7 +412,52 @@ function Bookshelf({ list, soldIds }: { list: Script[]; soldIds: Set<string> }) 
   )
 }
 
-function Book({ s, i, sold }: { s: Script; i: number; sold: boolean }) {
+function SplitColumn({
+  title,
+  subtitle,
+  accent,
+  list,
+  soldIds,
+}: {
+  title: string
+  subtitle: string
+  accent: 'rose' | 'sky'
+  list: Script[]
+  soldIds: Set<string>
+}) {
+  const accentBar = accent === 'rose' ? 'bg-rose-500' : 'bg-sky-500'
+  const accentText = accent === 'rose' ? 'text-rose-700' : 'text-sky-700'
+  const ringOn = accent === 'rose' ? 'ring-rose-200 bg-rose-50 hover:bg-rose-100' : 'ring-sky-200 bg-sky-50 hover:bg-sky-100'
+  return (
+    <div className="rounded-2xl border border-line bg-card/60 p-5">
+      <div className="mb-4 flex items-start justify-between gap-3">
+        <div className="flex items-center gap-2.5">
+          <span className={`h-6 w-1.5 rounded-full ${accentBar}`} />
+          <div>
+            <h3 className={`text-lg font-bold tracking-tight ${accentText}`}>{title}</h3>
+            <p className="text-[11px] text-muted-foreground">{subtitle}</p>
+          </div>
+        </div>
+        <span className={`shrink-0 rounded-lg px-2.5 py-0.5 text-xs font-semibold ring-1 ${ringOn}`}>
+          {list.length} 部
+        </span>
+      </div>
+      {list.length === 0 ? (
+        <div className="grid place-items-center py-12 text-center text-sm text-muted-foreground">
+          暂无符合条件的{title}，试试放宽筛选条件
+        </div>
+      ) : (
+        <div className="stagger grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-2 xl:grid-cols-3">
+          {list.map((s, i) => (
+            <Book key={s.id} s={s} sold={soldIds.has(s.id)} i={i} compact />
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function Book({ s, i, sold, compact }: { s: Script; i: number; sold: boolean; compact?: boolean }) {
   return (
     <button
       onClick={() => go(`/script/${s.id}`)}
@@ -392,7 +465,7 @@ function Book({ s, i, sold }: { s: Script; i: number; sold: boolean }) {
       aria-label={sold ? `${s.title}，已买断` : `${s.title}，免费试读`}
       className="group flex flex-col overflow-hidden rounded-2xl border border-line bg-white text-left transition-all duration-300 hover:-translate-y-1 hover:border-brand-200 hover:shadow-[0_20px_40px_-24px_rgba(26,107,240,.45)]"
     >
-      <div className="relative aspect-[3/4] overflow-hidden bg-slate-100">
+      <div className={`relative overflow-hidden bg-slate-100 ${compact ? 'aspect-[4/5]' : 'aspect-[3/4]'}`}>
         <img src={s.cover} alt={`${s.title} 封面`} loading="lazy" className="h-full w-full object-cover transition-transform duration-700 group-hover:scale-[1.04]" />
         <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-transparent" />
         {sold && (
@@ -405,23 +478,23 @@ function Book({ s, i, sold }: { s: Script; i: number; sold: boolean }) {
           <Icon name="star" size={10} className="fill-amber-400 text-amber-400" />
           {s.rating.toFixed(1)}
         </span>
-        {!sold && (
+        {!sold && !compact && (
           <span className="absolute inset-x-0 top-1/2 mx-auto flex w-fit -translate-y-1/2 translate-y-2 items-center gap-1 rounded-full bg-white px-3 py-1.5 text-xs font-semibold text-brand-700 opacity-0 shadow-lg transition-all duration-300 group-hover:translate-y-0 group-hover:opacity-100">
             <Icon name="book" size={13} />
             试读 {s.trialCount} 集
           </span>
         )}
       </div>
-      <div className="flex flex-1 flex-col p-3">
-        <p className="line-clamp-1 text-sm font-semibold text-ink-900 transition-colors group-hover:text-brand-700">{s.title}</p>
-        <p className="mt-0.5 line-clamp-1 text-xs text-ink-500">
+      <div className={`flex flex-1 flex-col ${compact ? 'p-2' : 'p-3'}`}>
+        <p className={`line-clamp-1 font-semibold text-ink-900 transition-colors group-hover:text-brand-700 ${compact ? 'text-xs' : 'text-sm'}`}>{s.title}</p>
+        <p className={`mt-0.5 line-clamp-1 text-ink-500 ${compact ? 'text-[10px]' : 'text-xs'}`}>
           {s.tags.slice(0, 2).join(' · ')}
           {s.tags.length ? ' · ' : ''}
           {s.totalEpisodes} 集
         </p>
-        <p className="mt-2 flex items-center gap-1.5 text-sm font-bold text-brand-700">
+        <p className={`flex items-center gap-1.5 font-bold text-brand-700 ${compact ? 'mt-1 text-xs' : 'mt-2 text-sm'}`}>
           <span className={cn(sold && 'text-ink-300 line-through')}>{money(s.price)}</span>
-          <span className={cn('rounded px-1.5 py-px text-[10px] font-semibold', s.saleType === 'buyout' ? 'bg-rose-50 text-rose-600' : 'bg-sky-50 text-sky-700')}>{PRICE_LABEL[s.saleType]}</span>
+          <span className={cn('rounded px-1.5 py-px font-semibold', compact ? 'text-[9px]' : 'text-[10px]', s.saleType === 'domestic' ? 'bg-rose-50 text-rose-600' : 'bg-sky-50 text-sky-700')}>{PRICE_LABEL[s.saleType]}</span>
         </p>
       </div>
     </button>

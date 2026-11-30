@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -166,43 +167,96 @@ func (h *Handlers) AIExistingArtifactFile(c *gin.Context) {
 // AICreateJob 用服务端密钥创建整剧生成任务（前端不接触 API Key）。
 func (h *Handlers) AICreateJob(c *gin.Context) {
 	var body struct {
-		URL    string `json:"url"`
-		Title  string `json:"title"`
-		Cookie string `json:"cookie"`
+		Mode             string `json:"mode"`              // shortflix | domestic
+		URL              string `json:"url"`               // shortflix: 必填
+		Title            string `json:"title"`             // domestic: 可选（空则从文件名提取）
+		Cookie           string `json:"cookie"`            // shortflix: 可选
+		Transcript       string `json:"transcript"`        // domestic: 可选（优先于 transcript_path）
+		TranscriptBase64 string `json:"transcript_base64"` // domestic: base64 大文件用
+		TranscriptPath   string `json:"transcript_path"`   // domestic: 直接选 guonei/ 下的 txt 文件路径
 	}
-	if err := c.ShouldBindJSON(&body); err != nil || strings.TrimSpace(body.URL) == "" {
-		respgin.WriteError(c, response.New(response.CodeBadRequest, "请填写 ShortFlix 剧目链接"))
+	if err := c.ShouldBindJSON(&body); err != nil {
+		respgin.WriteError(c, response.New(response.CodeBadRequest, "请求体格式错误"))
 		return
+	}
+	mode := strings.TrimSpace(body.Mode)
+	if mode == "" {
+		mode = "shortflix"
 	}
 	key := aiAPIKey()
 	if key == "" {
 		respgin.WriteError(c, response.New(response.CodeServiceUnavail, "服务端未配置 AI_API_KEY"))
 		return
 	}
-	cookie, err := shortflixCookieOrFill(body.Cookie)
-	if err != nil {
-		respgin.WriteError(c, response.New(response.CodeServiceUnavail, "ShortFlix 自动登录失败："+err.Error()))
-		return
+
+	var params map[string]any
+	if mode == "domestic" {
+		// 国内剧本：三种字幕来源优先级 transcript > transcript_base64 > transcript_path
+		txt := strings.TrimSpace(body.Transcript)
+		tb64 := strings.TrimSpace(body.TranscriptBase64)
+		tpath := strings.TrimSpace(body.TranscriptPath)
+		if txt == "" && tb64 == "" && tpath == "" {
+			respgin.WriteError(c, response.New(response.CodeBadRequest, "请选择国内漫剧字幕（transcript_path）"))
+			return
+		}
+		// title：优先填的，其次从文件名取
+		title := strings.TrimSpace(body.Title)
+		if title == "" && tpath != "" {
+			title = strings.TrimSuffix(filepath.Base(tpath), filepath.Ext(tpath))
+		}
+		if title == "" {
+			respgin.WriteError(c, response.New(response.CodeBadRequest, "剧名不能为空"))
+			return
+		}
+		params = map[string]any{
+			"mode":              "domestic",
+			"title":             title,
+			"transcript":        txt,
+			"transcript_base64": tb64,
+			"transcript_path":   tpath,
+			"batch_size":        1,
+			"llm": map[string]any{
+				"base_url":   aiBaseURL(),
+				"api_key":    key,
+				"model":      aiTextModel(),
+				"temperature": 0.8,
+				"max_tokens": 12288,
+				"timeout":    1200,
+			},
+		}
+		_ = pipeline.EnsureDirs()
+	} else {
+		// 默认 ShortFlix 海外剧本
+		if strings.TrimSpace(body.URL) == "" {
+			respgin.WriteError(c, response.New(response.CodeBadRequest, "请填写 ShortFlix 剧目链接"))
+			return
+		}
+		cookie, err := shortflixCookieOrFill(body.Cookie)
+		if err != nil {
+			respgin.WriteError(c, response.New(response.CodeServiceUnavail, "ShortFlix 自动登录失败："+err.Error()))
+			return
+		}
+		params, err = pipeline.ValidateJobParams(map[string]any{
+			"mode":   "shortflix",
+			"url":    strings.TrimSpace(body.URL),
+			"cookie": pipeline.ParseCookieHeader(cookie),
+			"engine": "bcut",
+			"workers": 3, "batch_size": 1,
+			"llm": map[string]any{
+				"base_url": aiBaseURL(), "api_key": key, "model": aiTextModel(),
+				"temperature": 0.8, "max_tokens": 12288, "timeout": 900,
+			},
+		})
+		if err != nil {
+			respgin.WriteError(c, response.New(response.CodeBadRequest, err.Error()))
+			return
+		}
+		if err := pipeline.CheckFFmpeg(fmt.Sprint(params["ffmpeg"])); err != nil {
+			respgin.WriteError(c, response.New(response.CodeBadRequest, err.Error()))
+			return
+		}
 	}
-	params, err := pipeline.ValidateJobParams(map[string]any{
-		"url":    strings.TrimSpace(body.URL),
-		"cookie": pipeline.ParseCookieHeader(cookie),
-		"engine": "bcut",
-		"workers": 3, "batch_size": 1,
-		"llm": map[string]any{
-			"base_url": aiBaseURL(), "api_key": key, "model": aiTextModel(),
-			"temperature": 0.8, "max_tokens": 12288, "timeout": 900,
-		},
-	})
-	if err != nil {
-		respgin.WriteError(c, response.New(response.CodeBadRequest, err.Error()))
-		return
-	}
-	if err := pipeline.CheckFFmpeg(fmt.Sprint(params["ffmpeg"])); err != nil {
-		respgin.WriteError(c, response.New(response.CodeBadRequest, err.Error()))
-		return
-	}
-	// 提交时带上剧名，排队态列表也能显示标题（不必等 inspect）
+	// 提交时带上剧名，排队态列表也能显示标题
 	if title := strings.TrimSpace(body.Title); title != "" {
 		params["series_title"] = title
 	}
@@ -212,6 +266,98 @@ func (h *Handlers) AICreateJob(c *gin.Context) {
 }
 
 // AIListJobs 列出近期生成任务（后台多任务面板用）。
+// AIDomesticCatalog 列出 guonei/ 目录下所有可生成的国内漫剧字幕文件，按子目录分组。
+func (h *Handlers) AIDomesticCatalog(c *gin.Context) {
+	root := domesticRoot()
+	type fileItem struct {
+		Path    string `json:"path"`    // 相对 repo root，前端回传用
+		Title   string `json:"title"`   // 文件名去掉 .txt
+		Size    int64  `json:"size"`
+		Mtime   int64  `json:"mtime"`
+		RelDir  string `json:"rel_dir"` // 所在子目录（如 0806榜单TXT）
+	}
+	// 按 rel_dir 分组
+	groups := map[string][]fileItem{}
+	if st, err := os.Stat(root); err != nil || !st.IsDir() {
+		c.JSON(http.StatusOK, gin.H{"groups": []any{}, "root": root})
+		return
+	}
+	_ = filepath.Walk(root, func(p string, info os.FileInfo, err error) error {
+		if err != nil || info.IsDir() {
+			return nil
+		}
+		if !strings.HasSuffix(strings.ToLower(info.Name()), ".txt") {
+			return nil
+		}
+		rel, _ := filepath.Rel(repoRoot(), p)
+		// rel 形如 guonei/0806榜单TXT/爷爷不请七遍不动筷.txt
+		parts := strings.Split(filepath.ToSlash(rel), "/")
+		relDir := ""
+		if len(parts) >= 2 {
+			relDir = parts[len(parts)-2]
+		}
+		title := strings.TrimSuffix(info.Name(), filepath.Ext(info.Name()))
+		groups[relDir] = append(groups[relDir], fileItem{
+			Path:   filepath.ToSlash(rel),
+			Title:  title,
+			Size:   info.Size(),
+			Mtime:  info.ModTime().Unix(),
+			RelDir: relDir,
+		})
+		return nil
+	})
+	// 排序：子目录按日期倒序（后面的榜单是新的），目录内文件按标题
+	type group struct {
+		Dir   string     `json:"dir"`
+		Files []fileItem `json:"files"`
+	}
+	var out []group
+	for dir, files := range groups {
+		sort.Slice(files, func(i, j int) bool { return files[i].Title < files[j].Title })
+		out = append(out, group{Dir: dir, Files: files})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Dir > out[j].Dir })
+	c.JSON(http.StatusOK, gin.H{"groups": out, "root": filepath.ToSlash(root)})
+}
+
+// domesticRoot 返回 guonei 绝对路径。
+func domesticRoot() string {
+	return filepath.Join(repoRoot(), "guonei")
+}
+
+// repoRoot 返回项目根目录（domestic.go 里也用了同样的 filepath，这里从 os.Executable 或 cwd 推）。
+func repoRoot() string {
+	if v, ok := os.LookupEnv("REPO_ROOT"); ok && v != "" {
+		return v
+	}
+	if wd, err := os.Getwd(); err == nil {
+		// 向上找 go.mod
+		if p := findGoMod(wd); p != "" {
+			return p
+		}
+		return wd
+	}
+	if ex, err := os.Executable(); err == nil {
+		return filepath.Dir(ex)
+	}
+	return "."
+}
+
+func findGoMod(start string) string {
+	cur := start
+	for i := 0; i < 8; i++ {
+		if _, err := os.Stat(filepath.Join(cur, "go.mod")); err == nil {
+			return cur
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+	return start
+}
+
 func (h *Handlers) AIListJobs(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"items":       jobs.DefaultManager.List(),
@@ -470,7 +616,8 @@ func (h *Handlers) AIGenerateCover(c *gin.Context) {
 	respgin.Success(c, gin.H{"image": url, "key": objectKey, "url": url})
 }
 
-// buildCoverPrompt 组装生图提示：保留画面描述，去掉「不要文字」类约束，并要求模型画出英文标题。
+// buildCoverPrompt 组装生图提示：保留画面描述，去掉「不要文字」类约束，并让模型把剧名画进画面。
+// 中文剧名（国内漫剧）走中文标题指令，禁止再出现 "English title" 字样。
 func buildCoverPrompt(visual, cnTitle, enTitle string) string {
 	visual = stripNoTextInstructions(visual)
 	if visual == "" {
@@ -487,6 +634,14 @@ func buildCoverPrompt(visual, cnTitle, enTitle string) string {
 	if title == "" {
 		return visual + ", vertical 3:4 poster"
 	}
+	if hasHan(title) {
+		// 国内剧本：封面必须写中文大字标题
+		return visual + fmt.Sprintf(
+			". 竖版 3:4 短剧海报。画面下方或构图内用醒目的中文电影字体完整显示剧名「%s」，"+
+				"字形准确清晰，与画面光影融合。不要出现其他随机文字、英文、logo 或水印。",
+			title,
+		)
+	}
 	// 明确要求模型把英文标题画进画面，并给出精确拼写
 	return visual + fmt.Sprintf(
 		". Vertical 3:4 short-drama movie poster. Prominently display the English title text \"%s\" "+
@@ -494,6 +649,16 @@ func buildCoverPrompt(visual, cnTitle, enTitle string) string {
 			"Spell the title exactly as given. No other random text, logos, or watermarks.",
 		title,
 	)
+}
+
+// hasHan 判断字符串里是否包含汉字。
+func hasHan(s string) bool {
+	for _, r := range s {
+		if r >= 0x4E00 && r <= 0x9FFF {
+			return true
+		}
+	}
+	return false
 }
 
 var noTextPhrases = []string{
