@@ -43,6 +43,24 @@ func isModelRefusal(text string) bool {
 	return !sceneHouseRE.MatchString(trim) && !sceneHollywoodRE.MatchString(trim)
 }
 
+// chineseRatio 返回文本里汉字占非空白字符的比例，用于判断正文是否真的写成了中文。
+func chineseRatio(text string) float64 {
+	var han, total int
+	for _, r := range text {
+		if unicode.IsSpace(r) {
+			continue
+		}
+		total++
+		if unicode.Is(unicode.Han, r) {
+			han++
+		}
+	}
+	if total == 0 {
+		return 0
+	}
+	return float64(han) / float64(total)
+}
+
 // validateEpisodeText 检查单集是否可落盘：有 END、够长、未中途截断、有场次。
 // 调用方应先 isolate（不合成 END），再校验——缺 END 必须失败并重试。
 func validateEpisodeText(text string, n int) error {

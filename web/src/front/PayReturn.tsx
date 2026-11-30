@@ -76,7 +76,7 @@ export function PayReturn({ outTradeNo }: { outTradeNo: string }) {
               <div className="min-w-0 flex-1">
                 <p className="truncate text-sm font-semibold">{order.scriptTitle}</p>
                 <p className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
-                  <Badge tone={order.saleType === 'buyout' ? 'rose' : 'brand'}>{SALE_LABEL[order.saleType]}</Badge>
+                  <Badge tone={order.saleType === 'domestic' ? 'rose' : 'brand'}>{SALE_LABEL[order.saleType]}</Badge>
                   订单号 {order.id}
                 </p>
               </div>

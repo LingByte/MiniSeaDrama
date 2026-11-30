@@ -17,6 +17,25 @@ var (
 	fmtInlineDialogRE     = regexp.MustCompile(`^[A-Z][A-Z0-9 .'’\-]{1,30}(?:\([^)]*\))?\s*:\s*\S`)
 	fmtCueRE              = regexp.MustCompile(`^[A-Z][A-Z0-9 .'’\-]{0,30}(?:\([^)]*\))?$`)
 	fmtSeparatorRE        = regexp.MustCompile(`^[-–—=_*·\s]{3,}$`)
+
+	// —— 中文体例（麒麟AI短剧工作流）——
+	// 集标题：# 第1集《标题》 / 第1集
+	fmtEpisodeZHRE = regexp.MustCompile(`^\s*#{0,3}\s*第\s*\d+\s*集`)
+	// 中文场次头：1-1 沈家客厅（内） 日 / [1]-[1] [日] [内] [地点]
+	fmtSceneHeaderZHRE = regexp.MustCompile(`^\s*\[?\d+\]?\s*[-–—]\s*\[?\d+\]?\s+\S`)
+	// 结尾：全剧完。/ 第N集完 / 本集完
+	fmtEndZHRE = regexp.MustCompile(`^\s*(?:全剧完|第\s*\d+\s*集\s*完|本集完)[。.]?\s*$`)
+	// 中文内联台词：苏晓兰（攥着碗边，小声）：**奶奶，还有饭吗？** / 赵桂兰：锅里温着呢。
+	// 也覆盖「XX旁白：**画外心声**」与拉丁名角色（Lily：… / Henry：（摘下眼镜）…）。
+	fmtInlineDialogZHRE = regexp.MustCompile(`^(?:[\p{Han}][\p{Han}A-Za-z0-9·]{0,20}|[A-Za-z][A-Za-z0-9 .'’\-]{0,20})(?:旁白|OS|os)?(?:[（(][^）)]{0,60}[）)])?\s*[:：]\s*\S`)
+	// 独立中文角色名行：苏晓兰 / 苏晓兰（冷笑）
+	fmtCueZHRE = regexp.MustCompile(`^(?:[\p{Han}][\p{Han}A-Za-z0-9·]{0,20}|[A-Za-z][A-Za-z0-9 .'’\-]{0,20})(?:[（(][^）)]{0,60}[）)])?$`)
+	// 「角色名（神态，语气）：」独占一行，下一行才是台词
+	fmtDialogueLeadZHRE = regexp.MustCompile(`^(?:[\p{Han}][\p{Han}A-Za-z0-9·]{0,20}|[A-Za-z][A-Za-z0-9 .'’\-]{0,20})(?:[（(][^）)]{0,60}[）)])?\s*[:：]\s*$`)
+	// 内景/外景 场次头：内景 · 伦敦 · 金融城写字楼 · 夜
+	fmtSceneHeaderCNRE = regexp.MustCompile(`^\s*(?:内景|外景)\s*[·・\-—:：]`)
+	// 道具行 / 出场人物行 / 场景要素行
+	fmtStageMetaZHRE = regexp.MustCompile(`^(?:道具|出场人物|场景|地点|时间|人物)\s*[:：]`)
 )
 
 const trianglePrefix = "△ "
@@ -47,6 +66,10 @@ func PrefixActionTriangles(text string) string {
 			inDialogue = false
 			continue
 		}
+		if fmtDialogueLeadZHRE.MatchString(stripEmphasis(s)) {
+			inDialogue = true
+			continue
+		}
 		if isInlineDialogue(stripEmphasis(s)) || isParenthetical(s) {
 			continue
 		}
@@ -75,17 +98,25 @@ func isStructuralLine(s string) bool {
 		return true
 	}
 	return fmtEpisodeRE.MatchString(s) || fmtSceneHeaderRE.MatchString(s) ||
-		fmtSceneHeaderLooseRE.MatchString(s) || fmtEndMarkerRE.MatchString(s)
+		fmtSceneHeaderLooseRE.MatchString(s) || fmtEndMarkerRE.MatchString(s) ||
+		// 中文体例
+		fmtEpisodeZHRE.MatchString(s) || fmtSceneHeaderZHRE.MatchString(s) ||
+		fmtSceneHeaderCNRE.MatchString(s) ||
+		fmtEndZHRE.MatchString(s) || fmtStageMetaZHRE.MatchString(s)
 }
 
-// isCharacterCue 形如 EMILY、NURSE KATIE (O.S.) 的角色名行。
+// isCharacterCue 形如 EMILY、NURSE KATIE (O.S.) 的角色名行；中文形如「苏晓兰」「苏晓兰（冷笑）」。
 func isCharacterCue(s string) bool {
+	if fmtCueZHRE.MatchString(s) {
+		return true
+	}
 	return fmtCueRE.MatchString(s) && hasLetter(s)
 }
 
 // isInlineDialogue 形如 SU MOTHER: Look who finally decided to show up.
+// 中文形如「苏晓兰（小声）：**奶奶，还有饭吗？**」「赵桂兰旁白：**孩子饿不饿……**」。
 func isInlineDialogue(s string) bool {
-	return fmtInlineDialogRE.MatchString(s)
+	return fmtInlineDialogRE.MatchString(s) || fmtInlineDialogZHRE.MatchString(s)
 }
 
 // isParenthetical 形如 (under her breath) 的表演提示。

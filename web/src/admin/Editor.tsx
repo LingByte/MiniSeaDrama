@@ -26,7 +26,7 @@ const blank = (): Script => ({
   tags: [],
   markets: [],
   quality: '',
-  saleType: 'wholesale',
+  saleType: 'overseas',
   extra: {},
   audience: '女频',
   language: '英语',
@@ -614,12 +614,12 @@ function StepPricing({ f, set }: StepProps) {
 
   return (
     <>
-      <Section title="销售方式" sub="决定这部剧本怎么卖。设置后可在「定价中心」或剧本列表中随时更改。">
+      <Section title="发行地区" sub="标记剧本面向哪个市场，全部一次性买断制，不可重复出售。">
         <div className="grid gap-3 sm:grid-cols-2">
           {(
             [
-              ['wholesale', SALE_LABEL.wholesale, SALE_NOTE.wholesale.long + ' 可重复出售。'],
-              ['buyout', SALE_LABEL.buyout, SALE_NOTE.buyout.long + ' 被买走后前台标记「已买断」。'],
+              ['overseas', SALE_LABEL.overseas, SALE_NOTE.overseas.long],
+              ['domestic', SALE_LABEL.domestic, SALE_NOTE.domestic.long],
             ] as [SaleType, string, string][]
           ).map(([k, l, d]) => (
             <button
@@ -629,7 +629,7 @@ function StepPricing({ f, set }: StepProps) {
               className={cn('relative rounded-xl border p-4 text-left transition', f.saleType === k ? 'border-primary bg-muted' : 'border-border hover:bg-muted/40')}
             >
               <span className="flex items-center gap-2 text-sm font-semibold">
-                <Icon name={k === 'buyout' ? 'lock' : 'layers'} size={17} className={f.saleType === k ? 'text-primary' : 'text-muted-foreground'} />
+                <Icon name={k === 'domestic' ? 'globe' : 'map'} size={17} className={f.saleType === k ? 'text-primary' : 'text-muted-foreground'} />
                 {l}
               </span>
               <span className="mt-1.5 block text-[13px] leading-relaxed text-muted-foreground">{d}</span>
@@ -685,10 +685,10 @@ function StepPricing({ f, set }: StepProps) {
                   {money(f.price)}
                 </b>
               </div>
-              <Badge tone={f.saleType === 'buyout' ? 'orange' : 'brand'}>{SALE_LABEL[f.saleType]}剧本</Badge>
+              <Badge tone={f.saleType === 'domestic' ? 'orange' : 'brand'}>{SALE_LABEL[f.saleType]}剧本</Badge>
             </div>
             <p className="mt-3 border-t border-dashed border-border pt-3 text-xs leading-relaxed text-muted-foreground">
-              {f.saleType === 'buyout' ? '买断剧本售出后自动标记「已买断」。如需重新开放，在订单管理中对该订单办理退款即可。' : '批发试用剧本可重复出售，每笔订单都会计入销量。'}
+              {SALE_NOTE[f.saleType].short}，买断后独家使用。
             </p>
           </div>
         </div>
@@ -735,7 +735,7 @@ function StepPricing({ f, set }: StepProps) {
 
 function avgPrice(all: Script[], f: Script) {
   const same = all.filter((s) => s.id !== f.id && s.status === 'on' && s.saleType === f.saleType)
-  return same.length ? same.reduce((a, s) => a + s.price, 0) / same.length : f.saleType === 'buyout' ? 8000 : 2700
+  return same.length ? same.reduce((a, s) => a + s.price, 0) / same.length : f.saleType === 'domestic' ? 5000 : 2700
 }
 
 function StepReview({ f, errors, goStep }: { f: Script; errors: string[]; goStep: (n: number) => void }) {

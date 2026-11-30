@@ -146,6 +146,8 @@ func (c catalogCard) toAPI() map[string]any {
 	if extra == nil {
 		extra = map[string][]string{}
 	}
+	// DB 里可能还存着 legacy 的 wholesale/buyout → 统一归一化成 overseas/domestic
+	st := normalizeSaleType(c.SaleType)
 	out := map[string]any{
 		"id":            c.ID,
 		"title":         c.Title,
@@ -166,7 +168,7 @@ func (c catalogCard) toAPI() map[string]any {
 		"rating":        c.Rating,
 		"createdAt":     c.CreatedAt,
 		"quality":       c.Quality,
-		"saleType":      c.SaleType,
+		"saleType":      st,
 		"buyoutSold":    c.BuyoutSold,
 		"extra":         extra,
 		"priceHistory":  []any{},
@@ -181,7 +183,7 @@ func (h *Handlers) buyoutSoldSet(ctx context.Context) map[string]bool {
 	}
 	var ids []string
 	_ = h.db.WithContext(ctx).Model(&models.Order{}).
-		Where("status = ? AND sale_type = ?", "paid", "buyout").
+		Where("status = ?", "paid").
 		Distinct().Pluck("script_id", &ids)
 	for _, id := range ids {
 		if id != "" {
@@ -225,8 +227,8 @@ func (h *Handlers) loadCatalogCards(ctx context.Context) ([]catalogCard, error) 
 		if !strings.EqualFold(str(script["status"]), "on") {
 			continue
 		}
-		// 仅当前仍是买断售卖、且已有买断成交时才标已买断（改成批发后不应再显示）
-		marked := sold[rows[i].ScriptID] && strings.EqualFold(str(script["saleType"]), "buyout")
+		// 全部买断制：只要已有 paid 订单就标记已售
+		marked := sold[rows[i].ScriptID]
 		cards = append(cards, toCatalogCard(script, marked))
 	}
 
@@ -264,6 +266,39 @@ func containsStr(xs []string, want string) bool {
 	return false
 }
 
+// normalizeSaleType 把 legacy 的 wholesale/buyout 归一成 overseas/domestic。
+func normalizeSaleType(raw string) string {
+	switch raw {
+	case "wholesale":
+		return "overseas"
+	case "buyout":
+		return "domestic"
+	case "overseas", "domestic":
+		return raw
+	default:
+		// 兜底：未知值按海外处理
+		return "overseas"
+	}
+}
+
+// saleTypeMatches 前端请求的 saleType（可能是新值 overseas/domestic）和 DB 里原始值（可能是 legacy）双向兼容比较。
+func saleTypeMatches(rawDB, want string) bool {
+	if rawDB == want {
+		return true
+	}
+	if normalizeSaleType(rawDB) == want {
+		return true
+	}
+	// 如果前端也用了 legacy 值（比如用户还没刷页面），也能匹配
+	switch want {
+	case "wholesale":
+		return normalizeSaleType(rawDB) == "overseas"
+	case "buyout":
+		return normalizeSaleType(rawDB) == "domestic"
+	}
+	return false
+}
+
 func filterCatalog(cards []catalogCard, q, plot, market, quality, saleType, tagSel string) []catalogCard {
 	kw := strings.ToLower(strings.TrimSpace(q))
 	out := make([]catalogCard, 0, len(cards))
@@ -277,8 +312,10 @@ func filterCatalog(cards []catalogCard, q, plot, market, quality, saleType, tagS
 		if quality != "" && quality != "全部品质" && c.Quality != quality {
 			continue
 		}
-		if saleType != "" && saleType != "全部" && c.SaleType != saleType {
-			continue
+		if saleType != "" && saleType != "全部" {
+			if !saleTypeMatches(c.SaleType, saleType) {
+				continue
+			}
 		}
 		if tagSel != "" && tagSel != "全部标签" {
 			parts := strings.SplitN(tagSel, "::", 2)

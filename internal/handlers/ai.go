@@ -616,7 +616,8 @@ func (h *Handlers) AIGenerateCover(c *gin.Context) {
 	respgin.Success(c, gin.H{"image": url, "key": objectKey, "url": url})
 }
 
-// buildCoverPrompt 组装生图提示：保留画面描述，去掉「不要文字」类约束，并要求模型画出英文标题。
+// buildCoverPrompt 组装生图提示：保留画面描述，去掉「不要文字」类约束，并让模型把剧名画进画面。
+// 中文剧名（国内漫剧）走中文标题指令，禁止再出现 "English title" 字样。
 func buildCoverPrompt(visual, cnTitle, enTitle string) string {
 	visual = stripNoTextInstructions(visual)
 	if visual == "" {
@@ -633,6 +634,14 @@ func buildCoverPrompt(visual, cnTitle, enTitle string) string {
 	if title == "" {
 		return visual + ", vertical 3:4 poster"
 	}
+	if hasHan(title) {
+		// 国内剧本：封面必须写中文大字标题
+		return visual + fmt.Sprintf(
+			". 竖版 3:4 短剧海报。画面下方或构图内用醒目的中文电影字体完整显示剧名「%s」，"+
+				"字形准确清晰，与画面光影融合。不要出现其他随机文字、英文、logo 或水印。",
+			title,
+		)
+	}
 	// 明确要求模型把英文标题画进画面，并给出精确拼写
 	return visual + fmt.Sprintf(
 		". Vertical 3:4 short-drama movie poster. Prominently display the English title text \"%s\" "+
@@ -640,6 +649,16 @@ func buildCoverPrompt(visual, cnTitle, enTitle string) string {
 			"Spell the title exactly as given. No other random text, logos, or watermarks.",
 		title,
 	)
+}
+
+// hasHan 判断字符串里是否包含汉字。
+func hasHan(s string) bool {
+	for _, r := range s {
+		if r >= 0x4E00 && r <= 0x9FFF {
+			return true
+		}
+	}
+	return false
 }
 
 var noTextPhrases = []string{

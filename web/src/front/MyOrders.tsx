@@ -117,7 +117,7 @@ export function MyOrders() {
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <p className="truncate text-sm font-semibold">{o.scriptTitle}</p>
-                      <Badge tone={o.saleType === 'buyout' ? 'rose' : 'brand'}>{SALE_LABEL[o.saleType]}</Badge>
+                      <Badge tone={o.saleType === 'domestic' ? 'rose' : 'brand'}>{SALE_LABEL[o.saleType]}</Badge>
                       <Badge tone={BADGE_TONE[o.status] ?? 'gray'}>{STATUS_LABEL[o.status] ?? o.status}</Badge>
                     </div>
                     <p className="mt-1 text-xs text-muted-foreground">

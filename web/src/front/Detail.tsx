@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Icon } from '../components/Icon'
 import { Badge, Button, Empty, QualityBadge, ScriptText, cn } from '../components/ui'
-import { PRICE_LABEL, SALE_LABEL, SALE_NOTE, isBuyoutSold, money, quote, type Script } from '../lib/data'
+import { PRICE_LABEL, SALE_LABEL, SALE_NOTE, money, quote, type Script } from '../lib/data'
 import { api } from '../lib/api'
 import { downloadScript } from '../lib/files'
 import { rememberNext, useAuth } from '../lib/auth'
@@ -102,7 +102,7 @@ export function Detail({ id, adminPreview = false }: { id: string; adminPreview?
     )
 
   const owned = adminPreview || (!!user && state.orders.some((o) => o.account === user.email && o.status === 'paid' && o.scriptId === s.id))
-  const sold = !adminPreview && !owned && isBuyoutSold(s)
+  const sold = !adminPreview && !owned && (s as Script & { sales?: number }).sales && s.sales! > 0
   const q = quote(s)
   const buy = () => {
     if (adminPreview) return toast('管理员预览模式，请到编辑页上架后再购买测试', 'info')
@@ -156,7 +156,7 @@ export function Detail({ id, adminPreview = false }: { id: string; adminPreview?
                   ['总集数', `${s.totalEpisodes} 集`],
                   ['剧本语言', s.language],
                   ['评分', `${s.rating.toFixed(1)} / 5`],
-                  ['已售', s.saleType === 'buyout' ? (isBuyoutSold(s) ? '已买断' : '待售') : `${s.sales} 次`],
+                  ['已售', s.sales > 0 ? '已售' : '待售'],
                 ].map(([k, v]) => (
                   <div key={k} className="bg-card px-3 py-2.5">
                     <dt className="text-xs text-muted-foreground">{k}</dt>
@@ -280,7 +280,7 @@ export function Detail({ id, adminPreview = false }: { id: string; adminPreview?
             ) : (
               <>
                 <div className="flex items-center justify-between">
-                  <Badge tone={s.saleType === 'buyout' ? 'orange' : 'brand'}>{SALE_LABEL[s.saleType]}剧本</Badge>
+                  <Badge tone={s.saleType === 'domestic' ? 'orange' : 'brand'}>{SALE_LABEL[s.saleType]}剧本</Badge>
                   <span className="text-xs text-muted-foreground">{SALE_NOTE[s.saleType].short}</span>
                 </div>
                 <p className="mt-3 rounded-xl border border-border bg-muted/40 px-3.5 py-3 text-[13px] leading-relaxed text-muted-foreground">{SALE_NOTE[s.saleType].long}</p>

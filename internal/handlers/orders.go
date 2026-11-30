@@ -157,7 +157,7 @@ func (h *Handlers) scriptFileExists(scriptID string) bool {
 func buyoutSold(db *gorm.DB, scriptID string) bool {
 	var n int64
 	_ = db.Model(&models.Order{}).
-		Where("script_id = ? AND status = ? AND sale_type = ?", scriptID, "paid", "buyout").
+		Where("script_id = ? AND status = ?", scriptID, "paid").
 		Count(&n)
 	return n > 0
 }
@@ -227,7 +227,7 @@ func (h *Handlers) CreateOrder(c *gin.Context) {
 		return
 	}
 	saleType := str(script["saleType"])
-	if saleType == "buyout" && buyoutSold(h.db, body.ScriptID) {
+	if buyoutSold(h.db, body.ScriptID) {
 		respgin.WriteError(c, response.New(response.CodeConflict, "该剧本已被买断，无法再次购买"))
 		return
 	}
@@ -288,7 +288,7 @@ func (h *Handlers) CreateOrder(c *gin.Context) {
 		}
 	}
 
-	name := fmt.Sprintf("海漫剧本《%s》%s", order.ScriptTitle, map[string]string{"buyout": "买断", "wholesale": "批发试用"}[saleType])
+	name := fmt.Sprintf("海漫剧本《%s》%s", order.ScriptTitle, map[string]string{"overseas": "海外", "domestic": "国内"}[saleType])
 	_, payURL, qr, err := paysvc.CreateAlipayCheckout(ctx, order.ID, name, order.Paid, clientIP(c))
 	if err != nil && !errors.Is(err, payment.ErrNotConfigured) {
 		respgin.WriteError(c, response.New(response.CodeServiceUnavail, "创建支付会话失败："+err.Error()))
@@ -462,24 +462,22 @@ func (h *Handlers) completePaidOrder(orderID, gatewayTradeNo string, money float
 			return errOrderAmountMismatch
 		}
 
-		// 买断互斥：事务内再查一次，避免双买家同时付成功
-		if order.SaleType == "buyout" {
-			var n int64
-			if err := tx.Model(&models.Order{}).
-				Where("script_id = ? AND status = ? AND sale_type = ? AND id <> ?", order.ScriptID, "paid", "buyout", order.ID).
-				Count(&n).Error; err != nil {
+		// 全部买断互斥：事务内再查一次，避免双买家同时付成功
+		var n int64
+		if err := tx.Model(&models.Order{}).
+			Where("script_id = ? AND status = ? AND id <> ?", order.ScriptID, "paid", order.ID).
+			Count(&n).Error; err != nil {
+			return err
+		}
+		if n > 0 {
+			order.Status = "closed"
+			order.ClosedNote = "该剧本已被其他买家买断，订单已关闭，将尝试原路退款"
+			if err := tx.Save(&order).Error; err != nil {
 				return err
 			}
-			if n > 0 {
-				order.Status = "closed"
-				order.ClosedNote = "该剧本已被其他买家买断，订单已关闭，将尝试原路退款"
-				if err := tx.Save(&order).Error; err != nil {
-					return err
-				}
-				out = order
-				needRefund = true
-				return nil
-			}
+			out = order
+			needRefund = true
+			return nil
 		}
 
 		now := time.Now()
@@ -490,15 +488,13 @@ func (h *Handlers) completePaidOrder(orderID, gatewayTradeNo string, money float
 			return err
 		}
 
-		if order.SaleType == "buyout" {
-			if err := tx.Model(&models.Order{}).
-				Where("script_id = ? AND status = ? AND id <> ?", order.ScriptID, "pending", order.ID).
-				Updates(map[string]any{
-					"status":      "closed",
-					"closed_note": "该剧本已被买断，订单自动关闭",
-				}).Error; err != nil {
-				return err
-			}
+		if err := tx.Model(&models.Order{}).
+			Where("script_id = ? AND status = ? AND id <> ?", order.ScriptID, "pending", order.ID).
+			Updates(map[string]any{
+				"status":      "closed",
+				"closed_note": "该剧本已被买断，订单自动关闭",
+			}).Error; err != nil {
+			return err
 		}
 
 		_ = bumpScriptSalesTx(tx, order.ScriptID)

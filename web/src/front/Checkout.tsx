@@ -165,7 +165,7 @@ export function Checkout({ open, onClose, script: s }: { open: boolean; onClose:
                   </div>
                 </div>
                 <div className="rounded-xl border border-border bg-muted/40 px-4 py-3.5">
-                  <Badge tone={s.saleType === 'buyout' ? 'rose' : 'brand'}>{SALE_LABEL[s.saleType]}</Badge>
+                  <Badge tone={s.saleType === 'domestic' ? 'rose' : 'brand'}>{SALE_LABEL[s.saleType]}</Badge>
                   <p className="mt-2 text-[13px] leading-relaxed text-muted-foreground">{SALE_NOTE[s.saleType].long}</p>
                 </div>
                 <Summary q={q} label={PRICE_LABEL[s.saleType]} />

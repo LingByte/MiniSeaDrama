@@ -140,7 +140,7 @@ func (h *Handlers) AdminAll(c *gin.Context) {
 		for i := range rows {
 			script := withResolvedCover(rows[i].ToScript())
 			slimEpisodeTexts(script, 0)
-			if sold[rows[i].ScriptID] && strings.EqualFold(str(script["saleType"]), "buyout") {
+			if sold[rows[i].ScriptID] {
 				script["buyoutSold"] = true
 			}
 			scripts = append(scripts, script)
@@ -197,7 +197,7 @@ func (h *Handlers) GetAdminScript(c *gin.Context) {
 	_ = scriptdata.CleanScriptEpisodes(script)
 	_ = scriptdata.NormalizeEpisodes(script)
 	_ = scriptdata.RenumberScriptEpisodes(script)
-	if buyoutSold(h.db, row.ScriptID) && strings.EqualFold(str(script["saleType"]), "buyout") {
+	if buyoutSold(h.db, row.ScriptID) {
 		script["buyoutSold"] = true
 	}
 	respgin.Success(c, gin.H{"script": script})
@@ -216,7 +216,7 @@ func (h *Handlers) GetScript(c *gin.Context) {
 		return
 	}
 	script := withResolvedCover(row.ToScript())
-	if buyoutSold(h.db, row.ScriptID) && strings.EqualFold(str(script["saleType"]), "buyout") {
+	if buyoutSold(h.db, row.ScriptID) {
 		script["buyoutSold"] = true
 	}
 	h.ensureJWTClaims(c)

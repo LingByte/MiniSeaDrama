@@ -261,14 +261,29 @@ const INLINE_DIALOG_RE = /^[A-Z][A-Z0-9 .'’\-]{1,30}(\([^)]*\))?\s*:\s*\S/
 const CHARACTER_CUE_RE = /^[A-Z][A-Z0-9 .'’\-]{0,30}(\([^)]*\))?$/
 const SEPARATOR_RE = /^[-–—=_*·\s]{3,}$/
 
+// —— 中文体例（麒麟AI短剧工作流），与后端 scriptdata/format.go 保持一致 ——
+const EPISODE_ZH_RE = /^\s*#{0,3}\s*第\s*\d+\s*集/u
+const SCENE_HEADER_ZH_RE = /^\s*\[?\d+\]?\s*[-–—]\s*\[?\d+\]?\s+\S/u
+const END_ZH_RE = /^\s*(?:全剧完|第\s*\d+\s*集\s*完|本集完)[。.]?\s*$/u
+const SCENE_HEADER_CN_RE = /^\s*(?:内景|外景)\s*[·・\-—:：]/u
+// 角色名：中文（陆文川/唐小满）或拉丁（Lily/Henry/Mr. Wang）
+const SCRIPT_NAME_ZH = String.raw`(?:[\p{Script=Han}][\p{Script=Han}A-Za-z0-9·]{0,20}|[A-Za-z][A-Za-z0-9 .'’\-]{0,20})`
+const PAREN_HINT_ZH = String.raw`(?:[（(][^）)]{0,60}[）)])?`
+const INLINE_DIALOG_ZH_RE = new RegExp(`^${SCRIPT_NAME_ZH}(?:旁白|OS|os)?${PAREN_HINT_ZH}\\s*[:：]\\s*\\S`, 'u')
+const CHARACTER_CUE_ZH_RE = new RegExp(`^${SCRIPT_NAME_ZH}${PAREN_HINT_ZH}$`, 'u')
+const DIALOGUE_LEAD_ZH_RE = new RegExp(`^${SCRIPT_NAME_ZH}${PAREN_HINT_ZH}\\s*[:：]\\s*$`, 'u')
+const STAGE_META_ZH_RE = /^(?:道具|出场人物|场景|地点|时间|人物)\s*[:：]/u
+
 function isStructuralScriptLine(s: string) {
   if (!s) return true
   if (s.startsWith('△') || s.startsWith('>') || s.startsWith('#') || s.startsWith('*') || s.startsWith('【')) return true
   if (SEPARATOR_RE.test(s)) return true
-  return EPISODE_LINE_RE.test(s) || SCENE_HEADER_RE.test(s) || SCENE_HEADER_LOOSE_RE.test(s) || END_MARKER_RE.test(s)
+  return EPISODE_LINE_RE.test(s) || SCENE_HEADER_RE.test(s) || SCENE_HEADER_LOOSE_RE.test(s) || END_MARKER_RE.test(s) ||
+    EPISODE_ZH_RE.test(s) || SCENE_HEADER_ZH_RE.test(s) || SCENE_HEADER_CN_RE.test(s) || END_ZH_RE.test(s) || STAGE_META_ZH_RE.test(s)
 }
 
 function isCharacterCue(s: string) {
+  if (CHARACTER_CUE_ZH_RE.test(s)) return true
   return CHARACTER_CUE_RE.test(s) && /[A-Za-z]/.test(s)
 }
 
@@ -296,7 +311,13 @@ function prefixActionTriangles(text: string) {
       inDialogue = false
       continue
     }
-    if (INLINE_DIALOG_RE.test(stripEmphasis(s)) || s.startsWith('(') || s.startsWith('（')) continue
+    const bare = stripEmphasis(s)
+    // 「角色名（神态，语气）：」独占一行，下一行才是台词
+    if (DIALOGUE_LEAD_ZH_RE.test(bare)) {
+      inDialogue = true
+      continue
+    }
+    if (INLINE_DIALOG_RE.test(bare) || INLINE_DIALOG_ZH_RE.test(bare) || s.startsWith('(') || s.startsWith('（')) continue
     if (inDialogue) {
       // 角色名后的第一行台词
       inDialogue = false
